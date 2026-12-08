@@ -8932,6 +8932,9 @@ PELICAN-9
     controls.minDistance = GLOBE_MIN_DIST;
     controls.maxDistance = 14;
     controls.zoomSpeed = 1.6;     // snappier wheel zoom on the 3D globe
+    // Touch: two fingers pinch-zoom and turn the globe, never pan, so a
+    // two-finger swipe can't slide the orbit centre off the Earth.
+    controls.touches.TWO = THREE.TOUCH.DOLLY_ROTATE;
     controls.autoRotate = true;
     controls.autoRotateSpeed = 0.25;
 
