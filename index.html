@@ -8932,6 +8932,9 @@ PELICAN-9
     controls.minDistance = GLOBE_MIN_DIST;
     controls.maxDistance = 14;
     controls.zoomSpeed = 1.6;     // snappier wheel zoom on the 3D globe
+    // No panning: a two-finger drag (touch) or right/⌘-drag would slide the
+    // orbit centre off the Earth. Two fingers now only pinch-zoom.
+    controls.enablePan = false;
     controls.autoRotate = true;
     controls.autoRotateSpeed = 0.25;
 
