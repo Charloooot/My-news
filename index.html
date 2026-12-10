@@ -351,6 +351,35 @@
     transition: background 0.1s;
   }
   .feed-item:hover { background: rgba(0,240,255,0.06); }
+  /* ACTIVITY gauge at the top of a country's feed. */
+  .activity { padding: 10px 12px; border-bottom: 1px solid var(--line2); }
+  .activity h5 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; font-size: 10px; letter-spacing: 0.16em; color: var(--cyan); font-weight: 700; }
+  .activity h5 em { margin-left: auto; font-style: normal; font-weight: 400; letter-spacing: 0.06em; color: var(--dim); }
+  .act-line { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--paper); }
+  .act-line b { color: var(--cyan); font-weight: 700; }
+  .act-bar { height: 4px; background: rgba(0,240,255,0.12); margin: 6px 0 10px; }
+  .act-bar span { display: block; height: 100%; background: var(--cyan); box-shadow: 0 0 6px var(--cyan); }
+  .act-days { display: flex; align-items: flex-end; gap: 2px; height: 24px; border-bottom: 1px solid var(--line2); }
+  .act-days i { flex: 1; background: rgba(0,240,255,0.4); }
+  .act-days i.today { background: var(--cyan); }
+  .act-foot { display: flex; justify-content: space-between; margin-top: 3px; font-size: 9px; letter-spacing: 0.06em; color: var(--dim); }
+  .act-rule { margin-top: 6px; font-size: 9px; line-height: 1.5; color: var(--dim); }
+  /* KEY EVENTS timeline at the top of a country's feed. */
+  .key-events { padding: 10px 12px 2px; border-bottom: 1px solid var(--line2); }
+  .key-events h5 { margin: 0 0 8px; font-size: 10px; letter-spacing: 0.16em; color: var(--cyan); font-weight: 700; }
+  .key-events h5 span { color: var(--dim); font-weight: 400; letter-spacing: 0.06em; }
+  .key-events .tl { border-left: 1px solid var(--line2); margin-left: 3px; padding-left: 12px; }
+  .key-ev { position: relative; padding: 0 0 10px; cursor: pointer; }
+  .key-ev::before { content: ""; position: absolute; left: -16px; top: 4px; width: 7px; height: 7px; border-radius: 50%;
+    border: 1px solid var(--cyan); background: var(--ink); }
+  .key-ev.latest::before { background: var(--cyan); box-shadow: 0 0 6px var(--cyan); }
+  .key-ev .when { font-size: 10px; letter-spacing: 0.08em; color: var(--cyan); }
+  .key-ev .what { font-size: 11px; line-height: 1.45; color: var(--paper); }
+  .key-ev .who { font-size: 10px; color: var(--dim); }
+  .key-ev:hover .what, .key-ev:focus-visible .what { color: var(--cyan); }
+  /* A person with a fiche, inside a politics headline. */
+  .fiche-link { border-bottom: 1px dotted currentColor; cursor: pointer; }
+  .fiche-link:hover, .fiche-link:focus-visible { color: var(--cyan); }
   .feed-item .meta {
     display: flex; align-items: center; gap: 8px;
     font-size: 10px; letter-spacing: 0.12em;
@@ -12584,11 +12613,112 @@ PELICAN-9
         feedListEl.innerHTML = '<div class="feed-item"><span class="title">no signals…</span></div>';
         return;
       }
-      feedListEl.innerHTML = items.map(a => {
+      const key = filterCountry ? keyEvents(items, filterCountry) : [];
+      // France / USA also draw on their politics desk (10 newsrooms each).
+      const dk = DESK_OF_COUNTRY[filterCountry];
+      if (dk && API_PROXY && !deskState[dk].data && !deskState[dk]._wireTried) {
+        deskState[dk]._wireTried = true;
+        loadDeskFeed(dk).then(() => { if (state.selectedCountry === filterCountry && state.tab === 'wire') renderFeedWire(filterCountry); });
+      }
+      if (filterCountry) loadActivity()?.then(() => { if (state.selectedCountry === filterCountry && state.tab === 'wire') renderFeedWire(filterCountry); });
+      feedListEl.innerHTML = (filterCountry ? renderActivity(filterCountry) : '') + renderKeyEvents(key) + items.map(a => {
         const layer = classify(a._count || 1);
         return renderFeedItem(a, layer);
       }).join('');
       bindFeedItemClicks(items);
+      feedListEl.querySelectorAll('.key-ev').forEach(el => {
+        const open = () => openArticle(key[+el.dataset.k]);
+        el.addEventListener('click', open);
+        el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
+      });
+    }
+
+    // ACTIVITY: how long the country has been in the news without a break,
+    // from the Worker's /activity history (activity-collector.js). Every
+    // article placed in the country resets a 48 h timer; when it runs out the
+    // streak ends. History starts when the Worker started tracking.
+    const activity = { data: null, at: 0, loading: null };
+    function loadActivity() {
+      if (!API_PROXY || activity.loading) return activity.loading;
+      if (Date.now() - activity.at < 10 * 60e3) return null;
+      activity.at = Date.now();
+      activity.loading = fetch(`${API_PROXY}/activity`, { cache: 'no-store' })
+        .then(r => r.ok ? r.json() : null)
+        .then(j => { if (j?.countries) activity.data = j; })
+        .catch(e => console.warn('activity feed', e))
+        .finally(() => { activity.loading = null; });
+      return activity.loading;
+    }
+    const spanLabel = (ms) => { const h = ms / 36e5; return h < 1 ? `${Math.max(1, Math.round(ms / 6e4))} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} days`; };
+    const ACT_DAYS = 14;
+    function renderActivity(country) {
+      const d = activity.data, r = d?.countries?.[country];
+      if (!r) return '';
+      const now = Date.now(), quiet = (d.quietAfterH || 48) * 36e5, idle = now - r.last, live = idle < quiet;
+      const began = Date.parse(d.trackingSince);
+      const fromStart = r.since - began < 3 * 36e5;           // the streak may be older than the tracking
+      const dayMs = (i) => now - (ACT_DAYS - 1 - i) * 864e5;
+      const days = Array.from({ length: ACT_DAYS }, (_, i) => r.days[new Date(dayMs(i)).toISOString().slice(0, 10)] || 0);
+      const max = Math.max(1, ...days), total = days.reduce((a, b) => a + b, 0);
+      const dayLabel = (ms) => new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      const rule = `Each article placed in this country resets a ${d.quietAfterH || 48} h timer; once it runs out, the streak ends. Tracking began ${dayLabel(began)}.`;
+      return `<section class="activity" aria-label="News activity">
+          <h5>ACTIVITY <em>last article ${spanLabel(idle)} ago</em></h5>
+          <div class="act-line">${live
+            ? `<span>In the news for <b>${fromStart ? '≥ ' : ''}${spanLabel(now - r.since)}</b></span><span>quiet in <b>${spanLabel(quiet - idle)}</b></span>`
+            : `<span>Quiet since <b>${dayLabel(r.last + quiet)}</b></span><span></span>`}</div>
+          <div class="act-bar" role="img" aria-label="${live ? `${Math.round((quiet - idle) / 36e5)} hours left before the streak ends` : 'streak ended'}"><span style="width:${live ? ((quiet - idle) / quiet * 100).toFixed(1) : 0}%"></span></div>
+          <div class="act-days" role="img" aria-label="${total} articles over ${ACT_DAYS} days">${days.map((n, i) =>
+            `<i class="${i === ACT_DAYS - 1 ? 'today' : ''}" style="height:${n ? Math.max(8, n / max * 100).toFixed(0) : 0}%" title="${dayLabel(dayMs(i))}: ${n} article${n === 1 ? '' : 's'}"></i>`).join('')}</div>
+          <div class="act-foot"><span>${ACT_DAYS} days · ${total} articles</span><span>today</span></div>
+          <div class="act-rule">${escapeHtml(rule)}</div>
+        </section>`;
+    }
+
+    // KEY EVENTS: the country's stories carried by at least two outlets, newest
+    // first, dated by when they broke. Built from the clustered feed, so every
+    // line names its sources; nothing is generated or summarised.
+    // France and the USA add their politics desk stories carried by
+    // KEY_EVENT_DESK_SOURCES+ newsrooms; one event seen in both feeds is kept once.
+    const KEY_EVENT_MIN_SOURCES = 2, KEY_EVENT_DESK_SOURCES = 3, KEY_EVENT_MAX = 6;
+    const DESK_OF_COUNTRY = { France: 'fr', 'United States': 'us' };
+    function keyEvents(items, country) {
+      const broke = (a) => a._story?.first || parseGdeltDate(a.seendate)?.getTime() || 0;
+      const reach = (a) => a._story?.sources || 1;
+      const desk = deskState[DESK_OF_COUNTRY[country]];
+      // With a desk to compare against, two outlets is too thin (often one
+      // regional group syndicating the same piece).
+      let pool = items.filter(a => reach(a) >= (desk?.stories ? KEY_EVENT_DESK_SOURCES : KEY_EVENT_MIN_SOURCES));
+      if (desk?.stories) pool = pool.concat(desk.stories.filter(st => st.sources >= KEY_EVENT_DESK_SOURCES).map(st => ({ ...st.lead, _country: country })));
+      pool.sort((x, y) => reach(y) - reach(x));
+      const sameEvent = (a, b) => { let n = 0; for (const t of a) if (b.has(t)) n++; return n >= 3 && n / Math.min(a.size, b.size) >= 0.6; };
+      const kept = [];
+      for (const a of pool) {
+        const toks = storyTokens(a.title);
+        if (!kept.some(k => sameEvent(k._toks, toks))) kept.push({ ...a, _toks: toks, _broke: broke(a) });
+      }
+      return kept.sort((x, y) => y._broke - x._broke).slice(0, KEY_EVENT_MAX);
+    }
+    function keyEventWhen(ms) {
+      if (!ms) return '';
+      const d = new Date(ms), h = d.getHours();
+      // Before 5 am reads as "early hours", so "night" never sits below "morning".
+      const tod = h < 5 ? 'early hours' : h < 12 ? 'morning' : h < 17 ? 'afternoon' : h < 21 ? 'evening' : 'night';
+      return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${tod}`;
+    }
+    function renderKeyEvents(list) {
+      if (!list.length) return '';
+      return `<section class="key-events" aria-label="Key events">
+          <h5>KEY EVENTS <span>· multi-outlet stories</span></h5>
+          <div class="tl">${list.map((a, i) => {
+            const outlets = [...new Set([a.domain, ...(a._story?.also || []).map(m => m.domain)].filter(Boolean))];
+            return `<div class="key-ev${i === 0 ? ' latest' : ''}" data-k="${i}" role="button" tabindex="0">
+              <div class="when">${escapeHtml(keyEventWhen(a._broke))}</div>
+              <div class="what">${escapeHtml(a.title || '')}</div>
+              <div class="who">${a._story.sources} outlets · ${outlets.slice(0, 4).map(escapeHtml).join(', ')}${outlets.length > 4 ? ` +${outlets.length - 4}` : ''}</div>
+            </div>`;
+          }).join('')}</div>
+        </section>`;
     }
 
     // ── THE LINE — chronological article timeline
@@ -17319,7 +17449,7 @@ PELICAN-9
           autoLeft: (n) => `Quitte : ${n}`, autoRenewed: (n) => `Nouveau mandat : ${n}`, autoSince: (y) => `(depuis ${y})`,
           autoNoParty: 'Sans parti connu', autoNoTimeline: 'Aucune fonction datée sur Wikidata.', wiki: 'Wikipédia ↗',
           autoControv: 'Fiche automatique : les affaires et controverses ne sont jamais remplies automatiquement, elles demandent une rédaction vérifiée.',
-          fichesAuto: (n) => ` · dont <b>${n}</b> automatiques`,
+          fichesAuto: (n) => ` · dont <b>${n}</b> automatiques`, openFiche: 'Voir la fiche',
         },
       },
       us: {
@@ -17356,7 +17486,7 @@ PELICAN-9
           autoLeft: (n) => `Leaves: ${n}`, autoRenewed: (n) => `New term: ${n}`, autoSince: (y) => `(since ${y})`,
           autoNoParty: 'No known party', autoNoTimeline: 'No dated office on Wikidata.', wiki: 'Wikipedia ↗',
           autoControv: 'Automatic profile: cases and controversies are never filled in automatically, they need verified writing.',
-          fichesAuto: (n) => ` · <b>${n}</b> automatic`,
+          fichesAuto: (n) => ` · <b>${n}</b> automatic`, openFiche: 'Open profile',
         },
       },
     };
@@ -17604,6 +17734,44 @@ PELICAN-9
       autoFiches.merged.set(cfg.key, merged);
       return merged;
     }
+    // Wraps the names of people who have a fiche in a link to it. Matching runs
+    // on the de-accented text, like ficheStories; that keeps character offsets
+    // for NFC headlines, and anything else is left as plain text.
+    function ficheLinkify(text, fiches, T, skip = null) {
+      text = text || '';
+      const plain = deaccent(text);
+      if (plain.length !== text.length) return escapeHtml(text);
+      const hits = [];
+      for (const p of fiches) {
+        if (p === skip) continue;
+        const re = p._kwAll ||= new RegExp(p.kw.source, p.kw.flags.replace('g', '') + 'g');
+        const full = deaccent(p.name);
+        for (const m of plain.matchAll(re)) {
+          if (!m[0]) continue;
+          // « Jean-Luc Mélenchon » links as a whole, not just its surname.
+          const first = full.endsWith(m[0]) ? full.slice(0, full.length - m[0].length) : '';
+          const start = first && plain.slice(m.index - first.length, m.index) === first ? m.index - first.length : m.index;
+          hits.push([start, m.index + m[0].length, p]);
+        }
+      }
+      hits.sort((a, b) => (a[0] - b[0]) || (b[1] - a[1]));
+      let out = '', at = 0;
+      for (const [start, end, p] of hits) {
+        if (start < at) continue;
+        out += escapeHtml(text.slice(at, start)) +
+          `<span class="fiche-link" data-fiche="${escapeHtml(p.id)}" role="link" tabindex="0" title="${escapeHtml(T.openFiche)} · ${escapeHtml(p.name)}">${escapeHtml(text.slice(start, end))}</span>`;
+        at = end;
+      }
+      return out + escapeHtml(text.slice(at));
+    }
+    // A name inside a clickable card opens the fiche, not the article.
+    function bindFicheLinks(root) {
+      root.querySelectorAll('.fiche-link').forEach(x => {
+        const go = (e) => { e.stopPropagation(); setPoliticsView('fiches', x.dataset.fiche); };
+        x.addEventListener('click', go);
+        x.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(e); } });
+      });
+    }
 
     function renderPolFiches() {
       const el = document.getElementById('polBody');
@@ -17629,7 +17797,7 @@ PELICAN-9
       const newsHtml = !API_PROXY ? `<div class="empty">${T.noLive}</div>`
         : !st.data ? `<div class="empty">${T.loading}</div>`
         : stories.length ? stories.map(s => `<div class="loc fiche-news" data-sid="${s.id}" role="button" tabindex="0">
-            <div class="lname">${escapeHtml(s.lead.title)}</div>
+            <div class="lname">${ficheLinkify(s.lead.title, FICHES, T, sel)}</div>
             <div class="lrole">${escapeHtml(s.lead.domain || '')}${s.sources > 1 ? ` · ${s.sources} ${T.outlets}` : ''}${articleAge(s.lead) ? ` · ${T.ago(articleAge(s.lead))}` : ''}</div></div>`).join('')
         : `<div class="empty">${T.noStory}</div>`;
 
@@ -17705,6 +17873,7 @@ PELICAN-9
         f.q = search.value; renderPolFiches();
         const s = document.getElementById('ficheSearch'); s.focus(); s.setSelectionRange(s.value.length, s.value.length);
       }, 200); });
+      bindFicheLinks(el);
       el.querySelectorAll('.fiche-news').forEach(row => {
         const open = () => { const s = st.stories.find(x => x.id === row.dataset.sid); if (s) openArticle({ ...s.lead, _country: cfg.country }); };
         row.addEventListener('click', open);
@@ -17818,6 +17987,7 @@ PELICAN-9
       const chip = (kind, id, label, n, on) => `<button class="desk-chip${on ? ' on' : ''}" data-k="${kind}" data-v="${escapeHtml(id)}">${escapeHtml(label)}${n != null ? `<span class="n">${n}</span>` : ''}</button>`;
       const activeFilters = [f.theme && ['theme', f.theme], f.party && ['party', cfg.parties.find(p => p[0] === f.party)[1]], f.person && ['person', f.person]].filter(Boolean);
 
+      const fiches = polFiches(cfg);
       const storyCard = (s, lead = false) => {
         const a = s.lead;
         const img = cssImageUrl(a.socialimage);
@@ -17827,8 +17997,8 @@ PELICAN-9
           ${img ? `<div class="img" style="background-image:url('${escapeHtml(img)}')"></div>` : ''}
           <div class="body">
             <div class="meta">${s.sources > 1 ? `<span class="desk-tag reach">${T.outletsReach(s.sources)}</span>` : ''}${theme ? `<span class="desk-tag theme">${escapeHtml(theme[0])}</span>` : ''}${parties}<span class="ago">${articleAge(a) ? T.ago(articleAge(a)) : ''}</span></div>
-            <h3>${escapeHtml(a.title)}</h3>
-            ${a.desc && lead ? `<p>${escapeHtml(a.desc)}</p>` : ''}
+            <h3>${ficheLinkify(a.title, fiches, T)}</h3>
+            ${a.desc && lead ? `<p>${ficheLinkify(a.desc, fiches, T)}</p>` : ''}
             <div class="src">${escapeHtml(a.domain || '')}${s.sources > 1 ? ` · ${T.also} : ${[...new Set(s.members.filter(m => m !== a).map(m => m.domain))].slice(0, 4).map(escapeHtml).join(', ')}` : ''}</div>
           </div>
         </article>`;
@@ -17881,6 +18051,7 @@ PELICAN-9
       }));
       const search = document.getElementById('frSearch');
       let t; search.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { f.q = search.value; renderPoliticsDesk().then(() => { const s = document.getElementById('frSearch'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }); }, 250); });
+      bindFicheLinks(el);
       el.querySelectorAll('.desk-story').forEach(card => {
         const open = () => { const s = all.find(x => x.id === card.dataset.sid); if (s) openArticle({ ...s.lead, _country: cfg.country }); };
         card.addEventListener('click', open);
