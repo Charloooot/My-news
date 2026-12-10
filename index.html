@@ -101,8 +101,6 @@
     box-shadow: inset 0 0 12px rgba(0,240,255,0.18);
   }
   .tab.active .num { opacity: 1; }
-  .tab.new::after { content: 'NEW'; font-size: 7px; letter-spacing: 0.1em; color: var(--ink); background: var(--cyan);
-    padding: 1px 3px; margin-left: 6px; vertical-align: 2px; }
   @media (max-width: 1750px) { .tab .num { display: none; } .tab { padding: 7px 11px; } }
   @media (max-width: 1560px) { .tabs { margin-left: 18px; } .tab { padding: 7px 8px; letter-spacing: 0.08em; } .view-toggle { margin-left: 14px; } }
 
@@ -1123,6 +1121,11 @@
   .cdetail .controv .rsum { color: var(--paper); opacity: 0.8; font-size: 11px; line-height: 1.5; margin-top: 3px; }
   .cdetail .controv .cstatus { margin-top: 6px; font-size: 10px; color: var(--cyan); letter-spacing: 0.03em; }
   .cdetail .fiche-note { margin-top: 8px; font-size: 10px; color: var(--dim); line-height: 1.5; font-style: italic; }
+  /* Automatic (Wikidata) fiches and timeline entries: hollow marker, dim tag. */
+  .desk-tag.auto-tag { color: var(--dim); border-color: var(--line2); }
+  .cdetail .timeline .ev.auto::before { background: transparent; border: 1px solid var(--cyan); box-shadow: none; }
+  .cdetail .timeline .ev.auto .date::after { content: ' · WIKIDATA'; color: var(--dim); font-weight: 400; }
+  .cdetail .fiche-wiki { display: inline-block; margin-top: 6px; }
   @media (max-width: 900px), (pointer: coarse) and (max-height: 500px) {
     .fiche-grid { grid-template-columns: 1fr; gap: 16px; }
     .fiche-side { position: static; }
@@ -1753,7 +1756,6 @@
     .defcon-pill { min-height: 30px; padding: 4px 8px; letter-spacing: 0.08em; white-space: nowrap; }
     .tabs { margin: 0 calc(-1 * var(--pad-r)) 0 calc(-1 * var(--pad-l)); width: calc(100% + var(--pad-l) + var(--pad-r)); flex: none; border-width: 1px 0; padding: 0 4px; scroll-padding: 0 40px; }
     .tab { padding: 10px 11px; letter-spacing: 0.08em; }
-    .tab.new::after { display: none; }
     /* These two only drive the globe and map. */
     body.desk-mode .view-toggle, body.line-mode .view-toggle,
     body.desk-mode .rail-toggle, body.line-mode .rail-toggle { display: none; }
@@ -1914,12 +1916,12 @@
     <nav class="tabs" id="tabs">
       <button class="tab active" data-tab="wire"><span class="num">01</span>WIRE</button>
       <button class="tab" data-tab="line"><span class="num">02</span>THE LINE</button>
-      <button class="tab new" data-tab="politics"><span class="num">03</span>POLITICS</button>
+      <button class="tab" data-tab="politics"><span class="num">03</span>POLITICS</button>
       <button class="tab" data-tab="conflicts"><span class="num">04</span>CONFLICTS</button>
-      <button class="tab new" data-tab="markets"><span class="num">05</span>MARKETS</button>
+      <button class="tab" data-tab="markets"><span class="num">05</span>MARKETS</button>
       <button class="tab" data-tab="outbreaks"><span class="num">06</span>OUTBREAKS</button>
       <button class="tab" data-tab="quakes"><span class="num">07</span>DISASTERS</button>
-      <button class="tab new" data-tab="cams"><span class="num">08</span>CAMERAS</button>
+      <button class="tab" data-tab="cams"><span class="num">08</span>CAMERAS</button>
       <button class="tab" data-tab="orbit"><span class="num">09</span>ORBIT</button>
       <button class="tab" data-tab="defcon"><span class="num">10</span>DEFCON</button>
     </nav>
@@ -16360,7 +16362,7 @@ PELICAN-9
     // applies to every procedure not definitively judged.
     const FR_FICHES_AS_OF = 'fin 2025';
     const FR_PARTY_COLOR = { RN: '#4a6bff', LFI: '#ff305c', EPR: '#ffd84a', LR: '#4ad6ff', PS: '#ff6fa8', ECO: '#3ddc84',
-      HOR: '#00f0ff', MDM: '#ff9d3c', UDR: '#7d8cff', REC: '#a35cff', DVG: '#ff8fb8', PCF: '#e0303a', DIV: '#9aa7b8', NE: '#d4a24c' };
+      HOR: '#00f0ff', MDM: '#ff9d3c', UDR: '#7d8cff', REC: '#a35cff', DVG: '#ff8fb8', PCF: '#e0303a', DIV: '#9aa7b8', NE: '#d4a24c', DLF: '#b48cff', LO: '#ff4a3d' };
     const FR_FICHES = [
       { id: 'macron', name: 'Emmanuel Macron', party: 'EPR', partyLabel: 'Renaissance (fondateur)', kw: /\bMacron\b/,
         role: 'Président de la République (depuis 2017)', born: '21 déc. 1977 · Amiens', training: 'Sciences Po, ENA (2004), Inspection des finances',
@@ -16646,6 +16648,23 @@ PELICAN-9
             summary: 'Dîners très onéreux offerts à des élus aux frais de la région, révélés par la presse en 2023.' },
         ],
         figures: ['Nicolas Sarkozy', 'Bruno Retailleau (rival)'] },
+
+      { id: 'lisnard', name: 'David Lisnard', party: 'NE', partyLabel: 'Nouvelle Énergie (fondateur) · ex-LR', kw: /\bLisnard\b/,
+        role: 'Maire de Cannes (depuis 2014) · président de l\'Association des maires de France', born: '2 févr. 1969 · Limoges', training: 'Sciences Po Bordeaux',
+        summary: 'Maire de Cannes et patron de l\'AMF, porte-voix d\'une droite libérale-conservatrice et décentralisatrice ; a quitté LR en 2026 pour se présenter à la présidentielle de 2027 avec son parti Nouvelle Énergie.',
+        background: 'Militant RPR puis UMP et LR, David Lisnard dirige en 2001 la campagne municipale de Bernard Brochand à Cannes et devient son adjoint, avant de lui succéder à la mairie en 2014. Président de l\'Association des maires de France depuis 2021, il fait de la défense des communes face à l\'État central son marqueur. Son programme de réduction radicale des dépenses publiques et de dérégulation lui vaut d\'être comparé par la presse au président argentin Javier Milei.',
+        timeline: [
+          ['1996', 'Directeur de cabinet du député-maire Jacques Pélissard'],
+          ['2001', 'Conseiller municipal et adjoint au maire de Cannes (Bernard Brochand)'],
+          ['2008', 'Conseiller général des Alpes-Maritimes'],
+          ['2014-04', 'Élu maire de Cannes'],
+          ['2017', 'Président de l\'agglomération Cannes Pays de Lérins'],
+          ['2021-06', 'Fonde Nouvelle Énergie'],
+          ['2021-11', 'Élu président de l\'Association des maires de France'],
+          ['2026', 'Quitte LR et se déclare candidat à la présidentielle de 2027'],
+        ],
+        controversies: [],
+        figures: ['Bernard Brochand', 'Bruno Retailleau', 'Édouard Philippe'] },
 
       { id: 'ciotti', name: 'Éric Ciotti', party: 'UDR', partyLabel: 'UDR (fondateur) · allié du RN', kw: /\bCiotti\b/,
         role: 'Président de l\'UDR · député des Alpes-Maritimes', born: '28 sept. 1965 · Nice', training: 'Sciences Po Paris',
@@ -17260,10 +17279,16 @@ PELICAN-9
         ['inst', 'Prevent World War III; allies must meet their defense obligations; build an Iron Dome missile shield.'],
       ] },
     ];
+    // Wikidata party label → desk party code (automatic fiches only).
+    const FR_AUTO_PARTY = [[/rassemblement national|front national/i, 'RN'], [/france insoumise/i, 'LFI'], [/renaissance|en marche/i, 'EPR'],
+      [/r[ée]publicains|union pour un mouvement populaire/i, 'LR'], [/parti socialiste/i, 'PS'], [/[ée]cologistes|europe [ée]cologie/i, 'ECO'],
+      [/parti communiste/i, 'PCF'], [/^horizons/i, 'HOR'], [/mouvement d[ée]mocrate|modem/i, 'MDM'], [/union des droites/i, 'UDR'],
+      [/reconqu[êe]te/i, 'REC'], [/nouvelle [ée]nergie/i, 'NE'], [/debout la france/i, 'DLF'], [/lutte ouvri[èe]re/i, 'LO']];
     const POL = {
       fr: {
         key: 'fr', country: 'France', locale: 'fr-FR', parties: FR_PARTIES, themes: FR_THEMES, stop: FR_CAP_STOP,
-        fiches: FR_FICHES, asOf: FR_FICHES_AS_OF, partyColor: FR_PARTY_COLOR,
+        fiches: FR_FICHES, asOf: FR_FICHES_AS_OF, asOfIso: '2025-12-31', partyColor: FR_PARTY_COLOR,
+        autoParty: FR_AUTO_PARTY, autoPartyNone: 'DIV',
         programmes: FR_PROGRAMMES, progThemes: FR_PROG_THEMES, progAsOf: FR_PROG_AS_OF,
         t: {
           progTab: 'PROGRAMMES', progMeta: (n, d) => `<b>${n}</b> partis · état des publications au ${d}`,
@@ -17290,11 +17315,17 @@ PELICAN-9
           controvCount: (n, j) => `${n} · dont ${j} judiciaire${j > 1 ? 's' : ''}`,
           note: (d) => `Présomption d'innocence : toute procédure non définitivement jugée ne préjuge pas de la culpabilité. Statuts à jour ${d} — vérifier l'évolution dans la couverture en direct.`,
           circle: 'ENTOURAGE · ALLIÉS · RIVAUX',
+          autoTag: 'AUTO', autoSrc: (d) => `màj auto Wikidata${d ? ' · ' + d : ''}`, autoUntil: (y) => ` (jusqu'en ${y})`,
+          autoLeft: (n) => `Quitte : ${n}`, autoRenewed: (n) => `Nouveau mandat : ${n}`, autoSince: (y) => `(depuis ${y})`,
+          autoNoParty: 'Sans parti connu', autoNoTimeline: 'Aucune fonction datée sur Wikidata.', wiki: 'Wikipédia ↗',
+          autoControv: 'Fiche automatique : les affaires et controverses ne sont jamais remplies automatiquement, elles demandent une rédaction vérifiée.',
+          fichesAuto: (n) => ` · dont <b>${n}</b> automatiques`,
         },
       },
       us: {
         key: 'us', country: 'United States', locale: 'en-US', parties: US_PARTIES, themes: US_THEMES, stop: US_CAP_STOP,
-        fiches: US_FICHES, asOf: US_FICHES_AS_OF, partyColor: { GOP: '#ff5a5f', DEM: '#4d9aff', IND: '#c9a0ff' },
+        fiches: US_FICHES, asOf: US_FICHES_AS_OF, asOfIso: '2026-11-05', partyColor: { GOP: '#ff5a5f', DEM: '#4d9aff', IND: '#c9a0ff' },
+        autoParty: [[/republican/i, 'GOP'], [/democratic/i, 'DEM']], autoPartyNone: 'IND',
         programmes: US_PROGRAMMES, progThemes: US_PROG_THEMES, progAsOf: US_PROG_AS_OF,
         t: {
           progTab: 'PLATFORMS', progMeta: (n, d) => `<b>${n}</b> national platforms in force · checked ${d}`,
@@ -17321,6 +17352,11 @@ PELICAN-9
           controvCount: (n, j) => `${n} · ${j} legal`,
           note: (d) => `Presumption of innocence applies to any case not finally decided. Statuses as of ${d}; check the live coverage for later developments.`,
           circle: 'CIRCLE · ALLIES · RIVALS',
+          autoTag: 'AUTO', autoSrc: (d) => `auto-updated from Wikidata${d ? ' · ' + d : ''}`, autoUntil: (y) => ` (until ${y})`,
+          autoLeft: (n) => `Leaves: ${n}`, autoRenewed: (n) => `New term: ${n}`, autoSince: (y) => `(since ${y})`,
+          autoNoParty: 'No known party', autoNoTimeline: 'No dated office on Wikidata.', wiki: 'Wikipedia ↗',
+          autoControv: 'Automatic profile: cases and controversies are never filled in automatically, they need verified writing.',
+          fichesAuto: (n) => ` · <b>${n}</b> automatic`,
         },
       },
     };
@@ -17446,10 +17482,133 @@ PELICAN-9
     // Stories in a country's desk feed that mention a profile.
     const ficheStories = (p, st = polSt()) => (st.stories || []).filter(s => p.kw.test(s._dtext ??= deaccent(s.text)));
 
+    // ── Automatic profile updates (Worker /fiches, fiches-collector.js) ──
+    // Wikidata facts for every hand-written fiche, plus automatic fiches for
+    // poll candidates and people the desks keep naming. Hand-written text
+    // always wins: a curated fiche only gains the offices that start or end
+    // after its « as of » date (and then a refreshed role). Controversies are
+    // never automatic.
+    const autoFiches = { data: null, loading: null, tried: false, merged: new Map() };
+    function loadAutoFiches() {
+      if (!API_PROXY || autoFiches.tried) return autoFiches.loading;
+      autoFiches.tried = true;
+      autoFiches.loading = fetch(`${API_PROXY}/fiches`, { cache: 'no-store' })
+        .then(r => r.ok ? r.json() : null)
+        .then(j => {
+          if (!j?.desks) return;
+          autoFiches.data = j; autoFiches.merged.clear();
+          if (state.tab === 'politics') renderPoliticsDesk();
+        })
+        .catch(e => console.warn('fiches feed', e))
+        .finally(() => { autoFiches.loading = null; });
+      return autoFiches.loading;
+    }
+    const capFirst = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+    // Honorific or ex-officio titles that would crowd out the real job.
+    const SKIP_OFFICE = /co-prince|grand(-| )ma[iî]tre|grand master/i;
+    // Seats that come with a bigger office (a mayor sits on the council).
+    const MINOR_OFFICE = /^(conseill(er|ère) (municipal|communautaire)|membre du conseil municipal|city council|municipal council)/i;
+    const dayMs = (d) => Date.parse((d + '-01-01').slice(0, 10));
+    const officeName = (r) => capFirst(r.label) + (r.where ? ` (${r.where})` : '');
+    // Consecutive terms of one office (re-elections) form a single run.
+    function officeRuns(a) {
+      const runs = [];
+      for (const p of a.positions || []) {
+        if (SKIP_OFFICE.test(p.label)) continue;
+        const r = runs.findLast(r => r.label === p.label && (r.where || '') === (p.where || ''));
+        if (r && !r.end) continue;                                  // duplicate statement
+        if (r && Math.abs(dayMs(p.start) - dayMs(r.end)) <= 40 * 864e5) { r.terms.push(p.start); r.end = p.end; continue; }
+        runs.push({ label: p.label, where: p.where, start: p.start, end: p.end, terms: [p.start], minor: MINOR_OFFICE.test(p.label) });
+      }
+      return runs;
+    }
+    // Current offices, most recent first; council seats only when nothing else.
+    function autoRole(runs, T, since = '') {
+      const now = runs.filter(r => !r.end && r.start > since);
+      const main = now.filter(r => !r.minor);
+      return (main.length ? main : now).sort((x, y) => y.start.localeCompare(x.start)).slice(0, 2)
+        .map(r => `${officeName(r)} ${T.autoSince(r.start.slice(0, 4))}`).join(' · ');
+    }
+    // Offices that moved after the curated fiche was written. Each event is
+    // [date, text, 'auto', isRenewal].
+    function curatedUpdates(runs, T, asOfIso) {
+      const ev = [];
+      for (const r of runs) {
+        if (r.minor) continue;
+        if (r.start > asOfIso) ev.push([r.start, officeName(r), 'auto', false]);
+        for (const t of r.terms.slice(1)) if (t > asOfIso) ev.push([t, T.autoRenewed(officeName(r)), 'auto', true]);
+        if (r.end && r.end > asOfIso) ev.push([r.end, T.autoLeft(officeName(r)), 'auto', false]);
+      }
+      return ev.sort((x, y) => x[0].localeCompare(y[0]));
+    }
+    function autoKw(name) {
+      const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const parts = deaccent(name).split(' ');
+      // « Marine Le Pen » → Le Pen ; « Dominique de Villepin » → Villepin.
+      const pi = parts.findIndex((w, i) => i > 0 && /^(Le|La|de|du|des)$/.test(w));
+      const last = pi > 0 ? parts.slice(/^(Le|La)$/.test(parts[pi]) ? pi : pi + 1).join(' ') : parts[parts.length - 1];
+      return new RegExp(`\\b(${esc(parts.join(' '))}${last.length >= 4 ? '|' + esc(last) : ''})\\b`);
+    }
+    function autoBorn(a, locale) {
+      if (!a.born) return a.birthPlace || '';
+      const [y, m, d] = a.born.split('-').map(Number);
+      const date = d ? new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+        : m ? new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString(locale, { month: 'short', year: 'numeric', timeZone: 'UTC' }) : String(y);
+      return a.birthPlace ? `${date} · ${a.birthPlace}` : date;
+    }
+    function leadSentences(text, max = 280) {
+      let out = '';
+      for (const s of (text || '').split(/(?<=[.!?])\s+(?=\p{Lu})/u)) {
+        if (out && (out + ' ' + s).length > max) break;
+        out = out ? out + ' ' + s : s;
+      }
+      return out;
+    }
+    function autoFiche(a, cfg, checkedOn) {
+      const T = cfg.t, runs = officeRuns(a), name = a.name || a.key;
+      const summary = leadSentences(a.extract) || capFirst(a.desc || '');
+      return {
+        id: 'auto-' + a.qid, auto: true, name, kw: autoKw(name),
+        party: (cfg.autoParty.find(([re]) => re.test(a.party?.label || '')) || [null, cfg.autoPartyNone])[1],
+        partyLabel: a.party?.label ? capFirst(a.party.label) : T.autoNoParty,
+        role: autoRole(runs, T) || capFirst(a.desc || ''),
+        born: autoBorn(a, cfg.locale), training: (a.education || []).slice(0, 3).map(capFirst).join(', '),
+        summary, background: a.extract && a.extract.length > summary.length + 20 ? a.extract : '',
+        timeline: runs.filter(r => !r.minor).map(r => [r.start, officeName(r) + (r.end ? T.autoUntil(r.end.slice(0, 4)) : ''), 'auto']).slice(-12),
+        controversies: [], figures: [], wiki: a.wiki, checkedOn,
+      };
+    }
+    // Every fiche of a desk: hand-written ones (updated) then automatic ones.
+    function polFiches(cfg) {
+      loadAutoFiches();
+      if (!autoFiches.data) return cfg.fiches;
+      if (autoFiches.merged.has(cfg.key)) return autoFiches.merged.get(cfg.key);
+      const T = cfg.t, auto = autoFiches.data.desks?.[cfg.key] || [];
+      const checkedOn = (a) => a.checked ? new Date(a.checked).toLocaleDateString(cfg.locale, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+      const byKey = new Map(auto.map(a => [a.key, a]));
+      const curated = cfg.fiches.map(p => {
+        const a = byKey.get(p.name);
+        if (!a?.checked) return p;
+        const runs = officeRuns(a), fresh = curatedUpdates(runs, T, cfg.asOfIso);
+        const out = { ...p, wiki: a.wiki, checkedOn: checkedOn(a) };
+        if (fresh.length) out.timeline = [...p.timeline, ...fresh];
+        // New offices go in front of the hand-written role, which is never
+        // rewritten: Wikidata often leaves old offices without an end date.
+        const gained = autoRole(runs, T, cfg.asOfIso);
+        if (gained) out.role = `${gained} · ${p.role}`;
+        return out;
+      });
+      const have = new Set(cfg.fiches.map(p => p.name));
+      const autos = auto.filter(a => !a.seed && a.checked && !have.has(a.key)).map(a => autoFiche(a, cfg, checkedOn(a)));
+      const merged = [...curated, ...autos];
+      autoFiches.merged.set(cfg.key, merged);
+      return merged;
+    }
+
     function renderPolFiches() {
       const el = document.getElementById('polBody');
       const head = document.getElementById('polMeta');
-      const cfg = polCfg(), T = cfg.t, FICHES = cfg.fiches, st = polSt();
+      const cfg = polCfg(), T = cfg.t, FICHES = polFiches(cfg), st = polSt();
       // Profiles work without the feed; it only adds live coverage.
       if (!st.data && API_PROXY && !st._ficheTried) { st._ficheTried = true; loadDeskFeed(cfg.key).then(() => { if (polSt() === st && st.view === 'fiches') renderPolFiches(); }); }
       const f = st.fiche;
@@ -17459,7 +17618,8 @@ PELICAN-9
         (!q || deaccent((p.name + ' ' + p.role + ' ' + p.partyLabel).toLowerCase()).includes(q)));
       list.sort((a, b) => (b.n - a.n) || a.p.name.localeCompare(b.p.name, cfg.locale));
       const sel = FICHES.find(p => p.id === f.id) || list[0]?.p || FICHES[0];
-      head.innerHTML = T.fichesMeta(FICHES.length, cfg.asOf, st.data ? st.stories.length : null);
+      const nAuto = FICHES.filter(p => p.auto).length;
+      head.innerHTML = T.fichesMeta(FICHES.length, cfg.asOf, st.data ? st.stories.length : null) + (nAuto ? T.fichesAuto(nAuto) : '');
 
       const parties = [...new Set(FICHES.map(p => p.party))];
       const pcol = (id) => cfg.partyColor[id] || 'var(--cyan)';
@@ -17482,7 +17642,7 @@ PELICAN-9
             <div class="rsum">${escapeHtml(c.summary)}</div>
             <div class="cstatus">${escapeHtml(c.status)}</div>
           </div>`).join('')
-        : `<div class="empty">${T.noControv}</div>`;
+        : `<div class="empty">${sel.auto ? T.autoControv : T.noControv}</div>`;
 
       el.innerHTML = `
         <div class="fiche-grid">
@@ -17496,13 +17656,13 @@ PELICAN-9
               ${list.map(({ p, n }) => `<button class="fiche-row${p === sel ? ' on' : ''}" data-fid="${p.id}" style="--pc:${pcol(p.party)}">
                 <span class="fname">${escapeHtml(p.name)}</span>${ptag(p)}
                 <span class="frole">${escapeHtml(p.role)}</span>
-                <span class="fstats">${n ? T.nStories(n) : '—'}${p.controversies.some(c => c.kind === 'judiciaire') ? ` · <i>${T.cases}</i>` : ''}</span>
+                <span class="fstats">${n ? T.nStories(n) : '—'}${p.controversies.some(c => c.kind === 'judiciaire') ? ` · <i>${T.cases}</i>` : ''}${p.auto ? ` · ${T.autoTag}` : ''}</span>
               </button>`).join('') || `<div class="desk-empty">${T.noFiche}</div>`}
             </div>
           </aside>
           <main class="fiche-main">
             <div class="fiche-hero" style="--pc:${pcol(sel.party)}">
-              <div class="kicker">${T.kicker} ${ptag(sel)}</div>
+              <div class="kicker">${T.kicker} ${ptag(sel)}${sel.auto ? ` <span class="desk-tag auto-tag">${T.autoTag}</span>` : ''}</div>
               <h2>${escapeHtml(sel.name)}</h2>
               <div class="frole">${escapeHtml(sel.role)}</div>
             </div>
@@ -17515,11 +17675,14 @@ PELICAN-9
               <h2>${T.live} <span style="color:var(--dim);letter-spacing:0.04em">${stories.length} ${stories.length === 1 ? T.topic : T.topics}</span></h2>
               <div class="news-list">${newsHtml}</div>
 
-              <h2>${T.career} <span style="color:var(--dim);letter-spacing:0.04em">${T.curated} · ${cfg.asOf}</span></h2>
-              <div class="timeline">${sel.timeline.map(([date, what]) => `<div class="ev"><div class="date">${escapeHtml(date)}</div><div class="what">${escapeHtml(what)}</div></div>`).join('')}</div>
+              <h2>${T.career} <span style="color:var(--dim);letter-spacing:0.04em">${sel.auto ? T.autoSrc(sel.checkedOn)
+                : `${T.curated} · ${cfg.asOf}${sel.timeline.some(e => e[2]) ? ' + ' + T.autoSrc(sel.checkedOn) : ''}`}</span></h2>
+              ${sel.timeline.length ? `<div class="timeline">${sel.timeline.map(([date, what, auto]) => `<div class="ev${auto ? ' auto' : ''}"><div class="date">${escapeHtml(date)}</div><div class="what">${escapeHtml(what)}</div></div>`).join('')}</div>`
+                : `<div class="empty">${T.autoNoTimeline}</div>`}
 
-              <h2>${T.profile}</h2>
-              <div class="background">${escapeHtml(sel.background)}</div>
+              ${sel.background || sel.wiki ? `<h2>${T.profile}</h2>` : ''}
+              ${sel.background ? `<div class="background">${escapeHtml(sel.background)}</div>` : ''}
+              ${sel.wiki ? `<a class="pol-src fiche-wiki" href="${escapeHtml(sel.wiki)}" target="_blank" rel="noopener">${T.wiki}</a>` : ''}
 
               <h2>${T.controv} <span style="color:var(--dim);letter-spacing:0.04em">${T.controvCount(sel.controversies.length, judicial)}</span></h2>
               ${controvHtml}
@@ -17690,7 +17853,7 @@ PELICAN-9
             </section>
             <section class="desk-panel">
               <h4>${T.fichesPanel} <span>${T.fichesSub}</span></h4>
-              <div class="desk-chips">${cfg.fiches.map(p => ({ p, n: ficheStories(p).length })).sort((a, b) => b.n - a.n).slice(0, 8)
+              <div class="desk-chips">${polFiches(cfg).map(p => ({ p, n: ficheStories(p).length })).sort((a, b) => b.n - a.n).slice(0, 8)
                 .map(({ p, n }) => `<button class="desk-chip" data-open-fiche="${p.id}">${escapeHtml(p.name)}${n ? `<span class="n">${n}</span>` : ''}</button>`).join('')}
                 <button class="desk-chip" data-open-fiche="">${T.allFiches}</button></div>
             </section>

@@ -16,6 +16,9 @@
  *   GET /us                               → US politics desk (10 national outlets)
  *   GET /polls                            → voting intentions and election results
  *                                           for the POLITICS tab (polls-collector.js)
+ *   GET /fiches                           → politician profiles kept up to date from
+ *                                           Wikidata + Wikipedia (fiches-collector.js),
+ *                                           refreshed by the TLE cron
  *   GET /biz                              → business / tech / entertainment desk
  *                                           (15 outlets) for the IMPACT tab
  *   GET /conflicts                        → conflict intelligence for the CONFLICTS
@@ -56,6 +59,7 @@
 
 import { collectNews, collectFrance, collectUsPolitics, collectBusiness, fetchQuote, searchCompanies } from './news-collector.js';
 import { collectPolls } from './polls-collector.js';
+import { collectFiches } from './fiches-collector.js';
 import { collectConflicts } from './conflicts-collector.js';
 import { caltransDistrict, nzCameras, spainCameras, icelandCameras, npsWebcams, bcCameras } from './cams.js';
 
@@ -75,6 +79,7 @@ export default {
       if (url.pathname === '/fr')      return await handleFeed(FEEDS.fr, env, ctx);
       if (url.pathname === '/us')      return await handleFeed(FEEDS.us, env, ctx);
       if (url.pathname === '/polls')   return await handleFeed(FEEDS.polls, env, ctx);
+      if (url.pathname === '/fiches')  return await handleFeed(FEEDS.fiches, env, ctx);
       if (url.pathname === '/biz')     return await handleFeed(FEEDS.biz, env, ctx);
       if (url.pathname === '/conflicts') return await handleFeed(FEEDS.conflicts, env, ctx);
       if (url.pathname === '/quotes')  return await handleQuotes(url, ctx);
@@ -99,7 +104,10 @@ export default {
   // overflowed it and silently dropped the last GDELT slice.
   async scheduled(event, env, ctx) {
     if (event.cron === TLE_CRON) {
+      // The free plan allows five crons, all taken: profiles share this one,
+      // which is idle most of the time (TLEs refresh once every 2 h).
       ctx.waitUntil(refreshTle(env).catch(err => console.warn('tle refresh:', err.message)));
+      ctx.waitUntil(refreshFeed(FEEDS.fiches, env).catch(err => console.warn('fiches refresh:', err.message)));
       return;
     }
     const names = CRON_PLAN[event.cron] || Object.keys(FEEDS);   // unknown cron (e.g. local test) → everything
@@ -121,6 +129,9 @@ const FEEDS = {
   // Slow-moving and GDELT-throttled: refreshed by its own 30-min cron, never
   // rebuilt in the request path unless it is very old.
   conflicts: { key: 'conflicts:latest', collect: collectConflicts, freshMs: 90 * 60e3, maxStaleMs: 24 * 3600e3 },
+  // Politician profiles: built a few at a time by the TLE cron (every 30 min,
+  // written at least every 3 h). Only rebuilt on request when missing.
+  fiches: { key: 'fiches:latest', collect: collectFiches, freshMs: 12 * 3600e3, maxStaleMs: 30 * 24 * 3600e3 },
 };
 // Must match the crons in wrangler.toml.
 const CRON_PLAN = {
@@ -152,7 +163,8 @@ async function refreshFeed(feed, env) {
   let previous = null;
   try { const st = await readStoredFeed(feed, env); if (st) previous = JSON.parse(st.txt); } catch {}
   const data = await feed.collect(env, previous);
-  // Never replace a good feed with an empty one (all sources down at once).
+  // Never replace a good feed with an empty one (all sources down at once);
+  // a collector with nothing new returns no count either, saving a KV write.
   if (!data.count) return null;
   const txt = JSON.stringify(data);
   if (env.NEWS) {
