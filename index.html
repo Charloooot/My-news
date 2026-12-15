@@ -1139,6 +1139,17 @@
   .fiche-hero .kicker { font-size: 9px; letter-spacing: 0.24em; color: var(--dim); display: flex; gap: 8px; align-items: center; }
   .fiche-hero h2 { font-size: 24px; color: var(--paper); letter-spacing: 0.04em; margin: 6px 0 4px; font-weight: 700; }
   .fiche-hero .frole { font-size: 12px; color: var(--dim); }
+  /* Poll average on a candidate's fiche (France only). */
+  .fiche-vote { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line); background: rgba(0,240,255,0.03); }
+  .fiche-vote .fv-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+  .fiche-vote .fv-k { font-size: 9px; letter-spacing: 0.22em; color: var(--dim); flex-basis: 100%; }
+  .fiche-vote .fv-pct { font-size: 26px; font-weight: 700; color: var(--paper); font-variant-numeric: tabular-nums; }
+  .fiche-vote .fv-delta, .fiche-vote .fv-rank { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .fiche-vote .fv-delta.up { color: var(--cyan); } .fiche-vote .fv-delta.down { color: var(--red); }
+  .fiche-vote .fv-gauge { height: 6px; margin: 8px 0 6px; background: rgba(255,255,255,0.06); border-radius: 3px; overflow: hidden; }
+  .fiche-vote .fv-gauge i { display: block; height: 100%; border-radius: 3px; }
+  .fiche-vote .fv-note { font-size: 10px; color: var(--dim); line-height: 1.5; }
+  .fiche-vote .fv-note a { color: var(--cyan); }
   .fiche-detail { font-size: 12px; max-width: 860px; }
   .fiche-detail .stat { grid-template-columns: 120px 1fr; }
   .fiche-detail .news-list { max-height: 300px; }
@@ -17789,8 +17800,35 @@ PELICAN-9
       const nAuto = FICHES.filter(p => p.auto).length;
       head.innerHTML = T.fichesMeta(FICHES.length, cfg.asOf, st.data ? st.stories.length : null) + (nAuto ? T.fichesAuto(nAuto) : '');
 
+      // Vote intention (France: the polls feed only has French candidates).
+      const pst = deskState.polls, polls = cfg.key === 'fr' ? pst.data?.fr : null;
+      if (cfg.key === 'fr' && API_PROXY && !pst.data && !pst.failed && !pst.loading) {
+        loadPolls().then(() => {
+          if (polSt() !== st || st.view !== 'fiches' || !pst.data?.fr) return;
+          const typing = document.activeElement?.id === 'ficheSearch';
+          renderPolFiches();
+          if (typing) { const s = document.getElementById('ficheSearch'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+        });
+      }
+      const ranked = polls ? [...polls.candidates].sort((a, b) => b.pct - a.pct) : [];
+      const pollOf = (p) => { const n = deaccent(p.name).toLowerCase(); return ranked.find(c => deaccent(c.name).toLowerCase() === n); };
+      const n1 = (x) => x.toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
       const parties = [...new Set(FICHES.map(p => p.party))];
       const pcol = (id) => cfg.partyColor[id] || 'var(--cyan)';
+      const vote = pollOf(sel);
+      const voteHtml = !vote ? '' : (() => {
+        const rank = ranked.indexOf(vote) + 1;
+        const d = vote.delta;
+        const delta = d == null ? '' : `<span class="fv-delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '▲ +' : d < 0 ? '▼ −' : '= '}${n1(Math.abs(d))} pt sur 30 j</span>`;
+        const when = new Date(polls.latestFieldwork + 'T12:00:00Z').toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' });
+        return `<div class="fiche-vote">
+            <div class="fv-top"><span class="fv-k">INTENTION DE VOTE · 1ER TOUR PRÉSIDENTIELLE 2027</span>
+              <b class="fv-pct">${n1(vote.pct)} %</b>${delta}<span class="fv-rank">${rank === 1 ? '1er' : rank + 'e'} sur ${ranked.length}</span></div>
+            <div class="fv-gauge" title="Barre : rapport au candidat en tête (${n1(ranked[0].pct)} %)"><i style="width:${(vote.pct / ranked[0].pct * 100).toFixed(1)}%;background:${pcol(sel.party)}"></i></div>
+            <div class="fv-note">Moyenne des sondages des ${polls.windowDays} derniers jours où la candidature est testée (${vote.polls} sur ${polls.pollCount}) · dernier terrain ${when} · intention de vote, pas une prévision · <a href="${escapeHtml(polls.source)}" target="_blank" rel="noopener">source</a></div>
+          </div>`;
+      })();
       const ptag = (p) => `<span class="desk-tag" style="color:${pcol(p.party)};border-color:${pcol(p.party)}80">${escapeHtml(p.party)}</span>`;
 
       const stories = ficheStories(sel).sort((x, y) => (y.sources - x.sources) || ((y.last || 0) - (x.last || 0))).slice(0, 10);
@@ -17824,7 +17862,7 @@ PELICAN-9
               ${list.map(({ p, n }) => `<button class="fiche-row${p === sel ? ' on' : ''}" data-fid="${p.id}" style="--pc:${pcol(p.party)}">
                 <span class="fname">${escapeHtml(p.name)}</span>${ptag(p)}
                 <span class="frole">${escapeHtml(p.role)}</span>
-                <span class="fstats">${n ? T.nStories(n) : '—'}${p.controversies.some(c => c.kind === 'judiciaire') ? ` · <i>${T.cases}</i>` : ''}${p.auto ? ` · ${T.autoTag}` : ''}</span>
+                <span class="fstats">${pollOf(p) ? `<b>${n1(pollOf(p).pct)} %</b> · ` : ''}${n ? T.nStories(n) : '—'}${p.controversies.some(c => c.kind === 'judiciaire') ? ` · <i>${T.cases}</i>` : ''}${p.auto ? ` · ${T.autoTag}` : ''}</span>
               </button>`).join('') || `<div class="desk-empty">${T.noFiche}</div>`}
             </div>
           </aside>
@@ -17833,6 +17871,7 @@ PELICAN-9
               <div class="kicker">${T.kicker} ${ptag(sel)}${sel.auto ? ` <span class="desk-tag auto-tag">${T.autoTag}</span>` : ''}</div>
               <h2>${escapeHtml(sel.name)}</h2>
               <div class="frole">${escapeHtml(sel.role)}</div>
+              ${voteHtml}
             </div>
             <div class="cdetail fiche-detail">
               <div class="summary" style="border-left-color:${pcol(sel.party)}">${escapeHtml(sel.summary)}</div>

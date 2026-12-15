@@ -123,13 +123,24 @@ export function parseFrenchPolls(wikitext) {
   for (const table of tablesOf(stripMarkup(wikitext))) {
     const names = [...table.matchAll(/vert header[^\n]*?\[\[(?:[^\]|]*\|)?([^\]]+)\]\]/g)].map(m => m[1].trim());
     if (!names.length) continue;
-    for (const { cells } of parseRows(table)) {
-      if (cells.length < 4) continue;
+    const rows = parseRows(table);
+    // Candidate columns start after the first header row's leading columns
+    // (firm, fieldwork, sample, and sometimes an « Abs. » abstention column):
+    // count them instead of assuming three, or every figure shifts by one.
+    const headRow = rows.find(r => r.heads.some(h => /vert header/i.test(h)));
+    let lead = 0;
+    for (const h of headRow ? headRow.heads : []) {
+      if (/vert header/i.test(h)) break;
+      lead += parseCell(h).colspan;
+    }
+    if (lead < 3) lead = 3;
+    for (const { cells } of rows) {
+      if (cells.length <= lead) continue;
       const end = parseFieldworkEnd(cells[1].text);
       if (end == null) continue;
       const values = {};
       let col = 0, used = 0;
-      for (const c of cells.slice(3)) {
+      for (const c of cells.slice(lead)) {
         const v = parsePct(c.text);
         if (c.colspan === 1 && v != null && col < names.length) { values[names[col]] = v; used++; }
         col += c.colspan;
