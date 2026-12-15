@@ -355,7 +355,8 @@ async function handleExtract(reqUrl) {
   if (!isPublicArticleUrl(target)) return json({ error: 'bad url' }, 400);
 
   const cache = caches.default;
-  const cacheKey = new Request('https://cache/extract?u=' + encodeURIComponent(target));
+  // v2: bodies cached by the old scraper (which matched <picture> as <p>) are ignored.
+  const cacheKey = new Request('https://cache/extract-v2?u=' + encodeURIComponent(target));
   const hit = await cache.match(cacheKey);
   if (hit) return withCors(hit);
 
@@ -414,13 +415,31 @@ function scrapeParagraphs(html) {
     .replace(/<style[\s\S]*?<\/style>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '');
   const paras = [];
-  const re = /<p[^>]*>([\s\S]*?)<\/p>/gi;
+  // `<p` must be followed by whitespace or `>`: a bare `<p[^>]*>` also matches
+  // <picture>, <path>, <param>…, and then swallows everything up to the next
+  // </p> (on BFMTV video pages: the whole "latest videos" carousel).
+  const re = /<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/gi;
   let m;
   while ((m = re.exec(cleaned))) {
-    const text = m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-    if (text.length > 60) paras.push(text);
+    const text = decodeEntities(m[1].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+    if (text.length > 60 && !/©|copyright|tous droits réservés|all rights reserved/i.test(text)) paras.push(text);
   }
   return paras.join('\n\n').trim();
+}
+
+// The page renders this text through its markdown converter, which escapes `&`,
+// so entities must be decoded here or they show up literally (&quot;, &#39;).
+const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+  rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', laquo: '«', raquo: '»', hellip: '…',
+  ndash: '–', mdash: '—', copy: '©', eacute: 'é', egrave: 'è', agrave: 'à', ccedil: 'ç' };
+function decodeEntities(s) {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, e) => {
+    if (e[0] === '#') {
+      const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : all;
+    }
+    return NAMED_ENTITIES[e.toLowerCase()] ?? all;
+  });
 }
 
 // ── /tle ────────────────────────────────────────────────────────────────────
