@@ -80,3 +80,32 @@ test('the page picks only a confident street or address from the BAN', () => {
 test('street extraction is shared with the page', () => {
   assert.equal(coreStreet('Incendie au 10 rue de Metz cette nuit'), '10 rue de Metz');
 });
+
+import { extractLandmarks, pickNominatim } from '../local-core.js';
+test('named places are found in a text', () => {
+  assert.deepEqual(extractLandmarks('Bagarre devant le lycée Déodat-de-Séverac, la police est intervenue près de la gare Matabiau'),
+    ['lycée Déodat-de-Séverac', 'gare Matabiau']);
+  assert.deepEqual(extractLandmarks('Le stade Ernest-Wallon accueillera le match'), ['stade Ernest-Wallon']);
+  assert.deepEqual(extractLandmarks('Un incendie au collège de Balma'), []);          // « de Balma » is just the town
+  assert.deepEqual(extractLandmarks('Rien de précis ici'), []);
+});
+
+test('the named place must be near the commune, buildings beat bus stops', () => {
+  const r = (category, type, lat, lon, name = 'X') => ({ category, type, lat: String(lat), lon: String(lon), name, display_name: name });
+  assert.deepEqual(pickNominatim([r('highway', 'bus_stop', 43.587, 1.4257, 'Lycée D'), r('amenity', 'school', 43.588, 1.4252, 'Lycée D')], [1.4328, 43.6007]),
+    { level: 'landmark', label: 'Lycée D', ll: [1.4252, 43.588] });
+  assert.equal(pickNominatim([r('amenity', 'school', 48.85, 2.35)], [1.4328, 43.6007]), null);      // in Paris, not Toulouse
+  assert.equal(pickNominatim([r('boundary', 'administrative', 43.6, 1.43)], [1.4328, 43.6007]), null);
+  assert.equal(pickNominatim([], [1.4328, 43.6007]), null);
+});
+
+import { wheelIntent } from '../local-core.js';
+test('trackpad gestures: pinch zooms, two-finger swipe orbits, a mouse wheel zooms', () => {
+  const ev = (o) => ({ ctrlKey: false, deltaX: 0, deltaY: 0, deltaMode: 0, ...o });
+  assert.equal(wheelIntent(ev({ ctrlKey: true, deltaY: -3.2 }), false), 'zoom');              // trackpad pinch (browsers send ctrl+wheel)
+  assert.equal(wheelIntent(ev({ deltaX: 6, deltaY: 1 }), false), 'orbit');                     // two-finger swipe sideways
+  assert.equal(wheelIntent(ev({ deltaY: 2.5 }), false), 'orbit');                              // small fractional vertical swipe
+  assert.equal(wheelIntent(ev({ deltaY: 4 }), true), 'orbit');                                 // same swipe, gesture already identified
+  assert.equal(wheelIntent(ev({ deltaY: 100 }), false), 'zoom');                               // a mouse wheel notch
+  assert.equal(wheelIntent(ev({ deltaY: 3, deltaMode: 1 }), false), 'zoom');                   // Firefox mouse wheel (lines)
+});

@@ -1,11 +1,11 @@
 // LOCAL tab: search a French commune → 3D holographic view of its territory,
 // incidents (red) and projects (green) of the last 30 days, 12-month archives.
 // Loaded on demand by index.html (dynamic import) the first time the tab opens.
-import { holoMapStyle, periodOf, inPeriod, communeStats, timelineBuckets, monthsToFetch, extractStreet, pickBanResult } from './local-core.js';
+import { holoMapStyle, periodOf, inPeriod, communeStats, timelineBuckets, monthsToFetch, extractStreet, pickBanResult, extractLandmarks, pickNominatim, wheelIntent } from './local-core.js';
 
 const GEO = 'https://geo.api.gouv.fr';
 const MONTHS_LONG = ['JANVIER', 'FÉVRIER', 'MARS', 'AVRIL', 'MAI', 'JUIN', 'JUILLET', 'AOÛT', 'SEPTEMBRE', 'OCTOBRE', 'NOVEMBRE', 'DÉCEMBRE'];
-const PRECISE = new Set(['address', 'street']);
+const PRECISE = new Set(['address', 'street', 'landmark']);
 const phone = () => matchMedia('(max-width: 760px)').matches;
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -79,6 +79,8 @@ function ensureMap(center) {
     map = new ml.Map({ container: $('#lcMap'), style: holoMapStyle(), center, zoom: 11, pitch: 45, maxPitch: 80, antialias: true, attributionControl: false });
     map.addControl(new ml.AttributionControl({ compact: true, customAttribution: '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · communes : geo.api.gouv.fr' }), 'bottom-right');
     map.on('mousedown', stopSpin); map.on('touchstart', stopSpin);
+    map.touchZoomRotate.enable(); map.touchPitch.enable(); map.dragRotate.enable();
+    bindTrackpad($('#lcMap'));
     map.on('load', () => {
       map.addSource('lc-communes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       map.addLayer({ id: 'lc-fill', type: 'fill', source: 'lc-communes', paint: { 'fill-color': '#00f0ff', 'fill-opacity': 0.015 } }, 'bld-foot');
@@ -88,6 +90,30 @@ function ensureMap(center) {
     });
   }));
   return mapReady;
+}
+// Trackpad: pinch zooms (MapLibre), a two-finger swipe turns (sideways) and
+// tilts (up/down); Safari's two-finger rotation turns too. Listeners sit on
+// the map's container in the capture phase, so a swipe never reaches
+// MapLibre's wheel zoom. Touch screens keep MapLibre's own gestures: pinch,
+// two-finger twist to turn, two fingers up/down to tilt.
+function bindTrackpad(el) {
+  let latchUntil = 0;
+  el.addEventListener('wheel', (e) => {
+    const now = performance.now();
+    if (wheelIntent(e, now < latchUntil) !== 'orbit') return;
+    e.preventDefault(); e.stopPropagation();
+    latchUntil = now + 250;
+    stopSpin();
+    map.jumpTo({ bearing: map.getBearing() - e.deltaX * 0.3, pitch: Math.max(0, Math.min(80, map.getPitch() + e.deltaY * 0.25)) });
+  }, { capture: true, passive: false });
+  let g = null;   // Safari gesture events (trackpad pinch/rotate)
+  el.addEventListener('gesturestart', (e) => { e.preventDefault(); g = { bearing: map.getBearing(), zoom: map.getZoom() }; });
+  el.addEventListener('gesturechange', (e) => {
+    if (!g) return;
+    e.preventDefault(); stopSpin();
+    map.jumpTo({ bearing: g.bearing - e.rotation, zoom: Math.max(2, Math.min(19, g.zoom + Math.log2(e.scale))) });
+  });
+  el.addEventListener('gestureend', (e) => { e.preventDefault(); g = null; });
 }
 function styleCommunes(searched, inTerritory) {
   const isSel = ['==', ['get', 'code'], searched];
@@ -267,19 +293,34 @@ async function focus(a) {
   if (PRECISE.has(a.place.level)) { render(); renderPanel(inPeriod(s.state.articles, periodOf(s.view, Date.now())), a.id); flyTo(a); }
   else note(a, a.locateNote);
 }
+// Street first (Base Adresse Nationale), then a named place (OpenStreetMap,
+// near the commune). Google News links can't be opened: their title is tried.
 async function locate(a) {
-  if (/news\.google\./.test(a.url)) return 'Lieu exact inconnu : cet article ne peut pas être lu (lien Google News). Centre de la commune.';
+  const google = /news\.google\./.test(a.url);
+  let text = '';
+  if (!google) {
+    try { const r = await fetch(`${ctx.apiBase}/extract?url=${encodeURIComponent(a.url)}`); text = r.ok ? await r.text() : ''; }
+    catch { /* the title is all we have */ }
+  }
+  const all = `${a.title}\n${text.slice(0, 6000)}`;
   try {
-    const r = await fetch(`${ctx.apiBase}/extract?url=${encodeURIComponent(a.url)}`);
-    const text = r.ok ? await r.text() : '';
-    const street = extractStreet(`${a.title}\n${text.slice(0, 6000)}`);
-    if (!street) return 'L’article ne cite ni rue ni adresse : centre de la commune.';
-    const j = await (await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(street)}&citycode=${a.commune}&limit=1`)).json();
-    const hit = pickBanResult(j);
-    if (!hit) return `« ${street} » introuvable dans cette commune : centre de la commune.`;
-    a.place = hit;
-    return null;
-  } catch { return 'Lecture de l’article impossible pour le moment : centre de la commune.'; }
+    const street = extractStreet(all);
+    if (street) {
+      const hit = pickBanResult(await (await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(street)}&citycode=${a.commune}&limit=1`)).json());
+      if (hit) { a.place = hit; return null; }
+    }
+    const centre = (S?.state.communes.find(c => c.code === a.commune) || {}).centre || a.place.ll;
+    for (const [i, name] of extractLandmarks(all).slice(0, 2).entries()) {
+      if (i) await new Promise(r => setTimeout(r, 1100));     // Nominatim: one request per second
+      const box = [centre[0] - 0.08, centre[1] + 0.06, centre[0] + 0.08, centre[1] - 0.06].map(x => x.toFixed(4)).join(',');
+      const res = await (await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(name)}&format=jsonv2&limit=5&countrycodes=fr&viewbox=${box}&bounded=1`)).json();
+      const hit = pickNominatim(res, centre);
+      if (hit) { a.place = hit; return null; }
+    }
+  } catch { return 'Localisation impossible pour le moment : centre de la commune.'; }
+  if (google && !text) return 'Lieu exact inconnu : cet article ne peut pas être lu (lien Google News) et son titre ne cite aucun lieu. Centre de la commune.';
+  return text || google ? 'L’article ne cite ni rue, ni adresse, ni lieu identifiable : centre de la commune.'
+    : 'Article illisible (accès réservé ou bloqué) et titre sans lieu : centre de la commune.';
 }
 function note(a, text) {
   const el = ctx.root.querySelector(`.lc-it[data-id="${CSS.escape(a.id)}"] .lc-note`);
@@ -351,7 +392,8 @@ function injectCss() {
   #localStage #lcSug button, #localStage .lc-none { display: block; width: 100%; text-align: left; background: none; border: none; color: var(--paper); font: inherit; font-size: 12px; padding: 8px 11px; cursor: pointer; }
   #localStage #lcSug button:hover { background: rgba(0,240,255,0.1); } #localStage #lcSug span, #localStage .lc-none { color: var(--dim); }
   #localStage .lc-brand { font-size: 11px; letter-spacing: 0.14em; } #localStage .lc-brand b { color: var(--cyan); text-shadow: 0 0 10px rgba(0,240,255,0.6); }
-  #localStage .lc-ctrl { display: flex; gap: 6px; flex-wrap: wrap; }
+  #localStage .lc-ctrl { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+
   #localStage .lc-ctrl button, #localStage .lc-btn { background: rgba(5,11,24,0.82); color: var(--cyan); border: 1px solid var(--line2); font: inherit; font-size: 10px; letter-spacing: 0.16em; padding: 6px 10px; cursor: pointer; }
   #localStage .lc-ctrl button:hover, #localStage .lc-ctrl button.on, #localStage .lc-btn:hover { background: rgba(0,240,255,0.12); }
   #localStage .lc-hint { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 2; max-width: 420px; text-align: center; color: var(--dim); font-size: 12px; line-height: 1.6; }
@@ -397,6 +439,7 @@ function injectCss() {
     #localStage .lc-top { left: 8px; right: 8px; max-width: none; top: 8px; }
     #localStage #lcQ, #localStage #lcSug { width: 100%; }
     #localStage .lc-brand { display: none; }
+
     #localStage .lc-panel { top: auto; left: 8px; right: 8px; bottom: 84px; width: auto; max-height: 38%; }
     #localStage .lc-tl { left: 8px; right: 8px; height: 60px; }
     #localStage .lc-banner { top: auto; bottom: calc(38% + 92px); }

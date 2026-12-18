@@ -19,6 +19,39 @@ export function extractStreet(text) {
   return [m[1], m[2], m[3]].filter(Boolean).join(' ').trim();
 }
 
+// ── Named places (« lycée Déodat-de-Séverac », « gare Matabiau ») ──────────
+// A kind of place followed by its proper name. « collège de Balma » is left
+// out: « de <Name> » is usually just the town.
+const LANDMARK_TYPES = ['lycée', 'collège', 'école', 'groupe scolaire', 'université', 'campus', 'gare', 'station', 'stade', 'complexe sportif',
+  'gymnase', 'piscine', 'centre commercial', 'hôpital', 'clinique', 'mairie', 'église', 'cathédrale', 'basilique', 'parc', 'jardin', 'pont',
+  'aéroport', 'parking', 'médiathèque', 'théâtre', 'cinéma', 'musée', 'résidence', 'cité', 'prison', 'caserne', 'commissariat', 'usine', 'marché'];
+const lmAlt = LANDMARK_TYPES.map(w => `[${w[0].toUpperCase()}${w[0]}]${w.slice(1)}`).join('|');
+const LM_NAME = "\\p{Lu}[\\p{L}'’-]*";
+const LANDMARK_RE = new RegExp(`(?<![\\p{L}])(${lmAlt})[ \\t]+((?:(?:de la |des |du )?)${LM_NAME}(?:[ \\t]+(?:de la |des |du |de |d['’])?${LM_NAME}){0,2})`, 'gu');
+export function extractLandmarks(text) {
+  const out = [];
+  for (const m of String(text || '').matchAll(LANDMARK_RE)) {
+    const found = `${m[1]} ${m[2]}`.trim();
+    if (!out.includes(found)) out.push(found);
+  }
+  return out.slice(0, 3);
+}
+
+// Best OpenStreetMap (Nominatim) answer for a named place: within `maxKm` of
+// the commune, buildings and amenities before bus stops, never a boundary.
+const KM = (a, b) => { const r = Math.PI / 180, x = Math.sin((b[1] - a[1]) * r / 2) ** 2 + Math.cos(a[1] * r) * Math.cos(b[1] * r) * Math.sin((b[0] - a[0]) * r / 2) ** 2; return 12742 * Math.asin(Math.sqrt(x)); };
+const CATEGORY_RANK = { amenity: 0, building: 0, leisure: 0, railway: 0, tourism: 0, shop: 0, historic: 0, office: 0, aeroway: 0, man_made: 0, highway: 1, public_transport: 1 };
+export function pickNominatim(results, centre, maxKm = 8) {
+  const ok = (results || [])
+    .filter(r => r.category in CATEGORY_RANK)
+    .map(r => ({ r, ll: [Number(r.lon), Number(r.lat)] }))
+    .filter(x => KM(x.ll, centre) <= maxKm)
+    .sort((a, b) => (CATEGORY_RANK[a.r.category] - CATEGORY_RANK[b.r.category]) || (KM(a.ll, centre) - KM(b.ll, centre)));
+  if (!ok.length) return null;
+  const { r, ll } = ok[0];
+  return { level: 'landmark', label: r.name || String(r.display_name || '').split(',')[0], ll };
+}
+
 // Best Base Adresse Nationale answer, kept only if it is a confident street or
 // address (a municipality-level hit would look precise without being so).
 export function pickBanResult(json) {
@@ -152,4 +185,17 @@ export function timelineBuckets(articles, view, nowMs) {
 export function monthsToFetch(months, nowMs) {
   const cur = ymd(nowMs).slice(0, 7);
   return Array.from({ length: 12 }, (_, i) => addMonths(cur, -i)).filter(m => months?.[m] !== 'done');
+}
+
+// ── Trackpad gestures on the 3D map ─────────────────────────────────────────
+// Browsers report a trackpad pinch as ctrl+wheel (→ zoom). A two-finger swipe
+// comes as small pixel deltas, often sideways (→ orbit: turn and tilt). A
+// mouse wheel sends line deltas or big notches (→ zoom). Once a swipe is
+// identified, the rest of the same gesture (`latched`) keeps orbiting.
+export function wheelIntent(e, latched) {
+  if (e.ctrlKey) return 'zoom';
+  if (e.deltaMode !== 0) return 'zoom';
+  if (latched) return 'orbit';
+  if (e.deltaX !== 0) return 'orbit';
+  return Math.abs(e.deltaY) < 50 ? 'orbit' : 'zoom';
 }
