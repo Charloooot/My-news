@@ -393,13 +393,14 @@ const midDay = (a, b) => new Date((Date.parse(a) + Date.parse(b)) / 2).toISOStri
 
 export async function collectMonth(env, state, month, budget, nowMs = Date.now(), focus = null) {
   const range = { after: `${month}-01`, before: `${nextMonth(month)}-01` };
-  let complete = true;
+  let complete = true, throttled = false;
   const raws = [];
   const run = async (names, r, depth) => {
+    if (throttled) { complete = false; return; }   // Google said slow down: stop asking for this month
     const q = names.map(x => `"${x.nom}"`).join(' OR ') + ' ' + rangeSuffix(r);
     let list;
     try { list = parseGoogleNewsRss(await (await spend(budget, gnewsUrl(q))).text()); }
-    catch (e) { warn('google month', e); complete = false; return; }
+    catch (e) { warn('google month', e); complete = false; if (/http (429|503)/.test(e.message)) throttled = true; return; }
     // A capped answer (100) is split in two: up to 4 slices for a big city,
     // 2 for a town with its own query, none for a batch of small communes.
     // Past that the 100 most relevant stay — within the 40-subrequest budget.
@@ -471,7 +472,10 @@ export async function refreshRecent(env, state, budget, readText, focus = null, 
 }
 
 // ── AI for titles the keywords can't decide ─────────────────────────────────
-const AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
+// Cheapest first; the next one takes over when a model is retired (Cloudflare
+// retired llama-3.1-8b on 2026-05-30) or answers in an unusable form.
+// Mistral Small is the model the headline translation already relies on.
+const AI_MODELS = ['@cf/ibm-granite/granite-4.0-h-micro', '@cf/mistralai/mistral-small-3.1-24b-instruct'];
 const AI_BATCH = 20;
 const AI_SYSTEM = `Tu classes des titres d'actualité locale française.
 Pour chaque titre numéroté, réponds une ligne "numéro: catégorie" avec catégorie parmi :
@@ -479,25 +483,33 @@ incident (incendie, accident, agression, vol, interpellation, décès, pollution
 projet (entreprise qui s'installe ou ferme, emplois, chantier, urbanisme, équipement public, commerce qui ouvre),
 autre (tout le reste : sport, culture, fêtes, vie associative, politique, faits divers sans incident).
 Aucune autre phrase.`;
+const aiText = (r) => String(r?.response ?? r?.choices?.[0]?.message?.content ?? r?.output_text ?? '');
 export async function classifyPending(env, articles, budget) {
   if (!env.AI) return;
   const pending = articles.filter(a => a.kind === null);
-  for (let i = 0; i < pending.length && budget.left > 0; i += AI_BATCH) {
+  let m = 0;   // index of the model that works, kept for the following batches
+  for (let i = 0; i < pending.length && budget.left > 0 && m < AI_MODELS.length; i += AI_BATCH) {
     const batch = pending.slice(i, i + AI_BATCH);
-    budget.left--;
-    try {
-      const r = await env.AI.run(AI_MODEL, { messages: [
-        { role: 'system', content: AI_SYSTEM },
-        { role: 'user', content: batch.map((a, k) => `${k + 1}: ${a.title}`).join('\n') },
-      ], max_tokens: 400 });
-      for (const m of String(r?.response || '').matchAll(/(\d+)\s*[:.)-]\s*(incident|projet|autre)/gi)) {
-        const a = batch[+m[1] - 1];
-        if (!a) continue;
-        const k = m[2].toLowerCase();
-        a.kind = k === 'incident' ? 'inc' : k === 'projet' ? 'pro' : 'noise';
-        a.sub = a.sub || (a.kind === 'inc' ? 'INCIDENT' : a.kind === 'pro' ? 'PROJET' : null);
+    while (m < AI_MODELS.length) {
+      budget.left--;
+      let answers = [];
+      try {
+        const r = await env.AI.run(AI_MODELS[m], { messages: [
+          { role: 'system', content: AI_SYSTEM },
+          { role: 'user', content: batch.map((a, k) => `${k + 1}: ${a.title}`).join('\n') },
+        ], max_tokens: 400 });
+        answers = [...aiText(r).matchAll(/(\d+)\s*[:.)-]\s*\**\s*(incident|projet|autre)/gi)];
+      } catch (e) { warn(`ai ${AI_MODELS[m]}`, e); }
+      if (!answers.length) { m++; continue; }   // retired, failing or unusable: try the next model
+      for (const a of answers) {
+        const art = batch[+a[1] - 1];
+        if (!art) continue;
+        const k = a[2].toLowerCase();
+        art.kind = k === 'incident' ? 'inc' : k === 'projet' ? 'pro' : 'noise';
+        art.sub = art.sub || (art.kind === 'inc' ? 'INCIDENT' : art.kind === 'pro' ? 'PROJET' : null);
       }
-    } catch (e) { console.warn('local ai', e.message); return; }   // quota or outage: leave them pending
+      break;
+    }
   }
 }
 

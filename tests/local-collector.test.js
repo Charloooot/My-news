@@ -298,3 +298,27 @@ test('no La Dépêche request outside its départements', async () => {
     refreshRecent({}, { communes: [{ code: '69123', nom: 'Lyon', centre: [4.83, 45.76], population: 520000 }], quartiers: [] }, { left: 40 }, async () => '', '69123'));
   assert.ok(!hosts.includes('www.ladepeche.fr'));
 });
+
+// ── AI classification: a retired or unusable model falls back to the next ───
+import { classifyPending } from '../local-collector.js';
+test('AI classification falls back to the next model and reads either answer format', async () => {
+  const tried = [];
+  const env = { AI: { run: async (model, input) => {
+    tried.push(model);
+    if (tried.length === 1) throw new Error('5028: model was deprecated');
+    return { choices: [{ message: { content: '1: incident\n2: projet\n3: autre' } }] };
+  } } };
+  const arts = [{ title: 'a', kind: null }, { title: 'b', kind: null }, { title: 'c', kind: null }];
+  await classifyPending(env, arts, { left: 40 });
+  assert.equal(tried.length, 2);
+  assert.notEqual(tried[0], tried[1]);
+  assert.deepEqual(arts.map(a => a.kind), ['inc', 'pro', 'noise']);
+});
+
+test('a rate-limited Google is not hammered for the rest of the month', async () => {
+  let google = 0;
+  const r = await withFetch(async (u) => { if (String(u).includes('news.google.com')) { google++; return new Response('slow down', { status: 429 }); } return new Response('id,q,citycode\n'); }, () =>
+    collectMonth({}, { communes: bigTerritory(), quartiers: [] }, '2026-06', { left: 40 }, Date.UTC(2026, 11, 18), '75056'));
+  assert.equal(r.status, 'partial');
+  assert.ok(google <= 3, `google=${google}`);
+});

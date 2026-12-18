@@ -403,6 +403,12 @@ const shiftMonth = (m, n) => { const [y, mo] = m.split('-').map(Number); return 
 const lastTwelve = (now) => Array.from({ length: 12 }, (_, i) => shiftMonth(monthOf(now), -i));
 const monthEnded = (m, now) => Date.parse(shiftMonth(m, 1) + '-01T00:00:00Z') <= now;
 
+async function reclassify(env, articles, budget) {
+  const pending = (articles || []).filter(a => a.kind === null);
+  if (!pending.length || !env.AI) return false;
+  await classifyPending(env, pending, budget);
+  return pending.some(a => a.kind !== null);
+}
 async function kvGet(env, key) {
   if (!env.NEWS) return null;
   try { return await env.NEWS.get(key, 'json'); } catch (e) { console.warn('kv get', key, e.message); return null; }
@@ -447,8 +453,9 @@ async function handleLocal(reqUrl, env) {
   const cur = months[keys[0]];
   if (!cur.updated || now - Date.parse(cur.updated) > LOCAL_STALE_MS) {
     const recent = await refreshRecent(env, meta, budget, extractArticleText, insee);
-    await classifyPending(env, recent, budget);
-    const touched = new Set([keys[0]]);
+    const waiting = keys.filter(m => months[m].articles.some(a => a.kind === null));
+    await classifyPending(env, [...recent, ...waiting.flatMap(m => months[m].articles.filter(a => a.kind === null))], budget);
+    const touched = new Set([keys[0], ...waiting.filter(m => months[m].articles.some(a => a.kind !== null))]);
     for (const m of keys) {
       const add = recent.filter(a => a.date.startsWith(m));
       if (!add.length) continue;
@@ -473,7 +480,11 @@ async function handleLocalFill(reqUrl, env) {
   const key = monthKey(meta.id, month);
   const mv = (await kvGet(env, key)) || emptyMonth();
   const fresh = !monthEnded(month, now) && mv.filledAt && now - Date.parse(mv.filledAt) < MONTH_STALE_MS;
-  if (mv.status === 'done' || fresh) return noStore({ month, status: mv.status || 'partial', articles: shown(mv.articles) });
+  if (mv.status === 'done' || fresh) {
+    // Titles left « à classer » (AI quota, retired model) get another chance.
+    if (await reclassify(env, mv.articles, budget)) await kvPut(env, key, mv);
+    return noStore({ month, status: mv.status || 'partial', articles: shown(mv.articles) });
+  }
   const { status, added } = await collectMonth(env, meta, month, budget, now, insee);
   await classifyPending(env, added, budget);
   const before = mv.articles.length, prevStatus = mv.status;
