@@ -106,6 +106,30 @@ export function parseBingNewsRss(xml) {
   return out;
 }
 
+// A publisher's own RSS: direct links, a summary, the publisher's date.
+export function parsePublisherRss(xml, srcName, via) {
+  const out = [];
+  for (const b of items(xml)) {
+    const url = field(b, 'link');
+    const title = field(b, 'title');
+    const date = isoDay(field(b, 'pubDate'));
+    if (!title || !date || !/^https?:\/\//.test(url)) continue;
+    out.push({ title, url, src: hostOf(url), srcName, date, desc: field(b, 'description').replace(/<[^>]+>/g, ' ').trim(), via });
+  }
+  return out;
+}
+
+// La Dépêche du Midi publishes one RSS feed per commune of its ten
+// départements: /communes/<slug>,<insee>/rss.xml, slug = name without accents
+// or apostrophes (« L'Union » → lunion).
+const DEPECHE_DEPTS = new Set(['09', '11', '12', '31', '32', '46', '47', '65', '81', '82']);
+export function depecheFeed(c) {
+  if (!DEPECHE_DEPTS.has(String(c.code).slice(0, 2))) return null;
+  const slug = String(c.nom).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/['’‘]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return `https://www.ladepeche.fr/communes/${slug},${c.code}/rss.xml`;
+}
+
 // ── Classification ──────────────────────────────────────────────────────────
 const norm = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/[’‘]/g, "'").toLowerCase();
 const words = (list) => new RegExp(`(?:^|[^a-z0-9])(?:${list})(?![a-z0-9])`);
@@ -216,7 +240,7 @@ export function mergeArticles(stored, incoming, nowMs = Date.now()) {
     if (!prev) { byId.set(a.id, a); continue; }
     const better = (LEVEL[a.place?.level] ?? -1) > (LEVEL[prev.place?.level] ?? -1);
     byId.set(a.id, { ...prev, ...(prev.kind == null && a.kind != null ? { kind: a.kind, sub: a.sub } : {}),
-      ...(better ? { place: a.place } : {}), ...(prev.via === 'gnews' && a.via === 'bing' ? { url: a.url, via: 'bing' } : {}) });
+      ...(better ? { place: a.place } : {}), ...(prev.via === 'gnews' && a.via !== 'gnews' ? { url: a.url, via: a.via, srcName: a.srcName } : {}) });
   }
   const cutoff = nowMs - MAX_AGE_MS;
   return [...byId.values()]
@@ -240,6 +264,13 @@ async function spend(budget, url, init = {}, timeoutMs = 15000) {
     return r;
   } finally { clearTimeout(t); }
 }
+// At most `n` requests in flight: a burst of a dozen parallel queries is the
+// kind of traffic news sites throttle.
+async function pool(list, n, fn) {
+  const queue = [...list];
+  await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async () => { while (queue.length) await fn(queue.shift()); }));
+}
+const warn = (what, e) => console.warn(`local ${what}:`, e?.message || e);
 const gnewsUrl = (q) => `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=fr&gl=FR&ceid=FR:fr`;
 const bingUrl = (q) => `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss&setlang=fr&cc=FR`;
 
@@ -368,7 +399,7 @@ export async function collectMonth(env, state, month, budget, nowMs = Date.now()
     const q = names.map(x => `"${x.nom}"`).join(' OR ') + ' ' + rangeSuffix(r);
     let list;
     try { list = parseGoogleNewsRss(await (await spend(budget, gnewsUrl(q))).text()); }
-    catch { complete = false; return; }
+    catch (e) { warn('google month', e); complete = false; return; }
     // A capped answer (100) is split in two: up to 4 slices for a big city,
     // 2 for a town with its own query, none for a batch of small communes.
     // Past that the 100 most relevant stay — within the 40-subrequest budget.
@@ -383,7 +414,7 @@ export async function collectMonth(env, state, month, budget, nowMs = Date.now()
     }
     for (const it of list) raws.push({ it, single: names.length === 1 ? names[0].code : null });
   };
-  await Promise.all(queryGroups(state.communes, range, focus).map(g => run(g.names, range, 0)));
+  await pool(queryGroups(state.communes, range, focus), 3, g => run(g.names, range, 0));
 
   const seen = new Set();
   const added = [];
@@ -404,30 +435,32 @@ const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeo
 export async function refreshRecent(env, state, budget, readText, focus = null, { readTimeoutMs = READ_TIMEOUT_MS } = {}) {
   const raws = [];
   const byPop = [...state.communes].sort((a, b) => (b.population || 0) - (a.population || 0));
-  const top = [...byPop.filter(c => c.code === focus), ...byPop.filter(c => c.code !== focus)].slice(0, 5);
-  // Bing first: its 5 fetches take their budget before Google's queries.
-  await Promise.all([
-    ...top.map(async c => {
-      try {
-        for (const it of parseBingNewsRss(await (await spend(budget, bingUrl(`"${c.nom}"`))).text()))
-          raws.push({ it, text: `${it.title}. ${it.desc || ''}`, single: null });   // Bing ignores quotes: the text must name a commune
-      } catch { /* keep what we have */ }
-    }),
-    ...queryGroups(state.communes, null, focus).map(async g => {
-      try {
-        for (const it of parseGoogleNewsRss(await (await spend(budget, gnewsUrl(g.q))).text()))
-          raws.push({ it, text: it.title, single: g.names.length === 1 ? g.names[0].code : null });
-      } catch { /* keep what we have */ }
-    }),
-  ]);
+  const ordered = [...byPop.filter(c => c.code === focus), ...byPop.filter(c => c.code !== focus)];
+  // La Dépêche first (one feed per commune: the article's commune is known),
+  // then Bing, then Google — each takes its budget in that order.
+  const depeche = ordered.filter(c => depecheFeed(c)).slice(0, 8);
+  const bingFor = ordered.slice(0, depeche.length ? 2 : 5);
+  const fetchList = async (what, url, parse, push) => {
+    try { for (const it of parse(await (await spend(budget, url)).text())) push(it); }
+    catch (e) { warn(what, e); }
+  };
+  const jobs = [
+    ...depeche.map(c => () => fetchList('depeche', depecheFeed(c), x => parsePublisherRss(x, 'La Dépêche', 'depeche'),
+      it => raws.push({ it, text: `${it.title}. ${it.desc || ''}`, single: c.code }))),
+    ...bingFor.map(c => () => fetchList('bing', bingUrl(`"${c.nom}"`), parseBingNewsRss,
+      it => raws.push({ it, text: `${it.title}. ${it.desc || ''}`, single: null }))),   // Bing ignores quotes: the text must name a commune
+    ...queryGroups(state.communes, null, focus).map(g => () => fetchList('google recent', gnewsUrl(g.q), parseGoogleNewsRss,
+      it => raws.push({ it, text: it.title, single: g.names.length === 1 ? g.names[0].code : null }))),
+  ];
+  await pool(jobs, 4, job => job());
   const byId = new Map();
   for (const { it, text, single } of raws) {
     const a = toArticle(it, text, state, single);
-    if (a && (!byId.has(a.id) || a.via === 'bing')) byId.set(a.id, a);
+    if (a && (!byId.has(a.id) || a.via !== 'gnews')) byId.set(a.id, a);
   }
   const out = [...byId.values()];
   // Read up to 8 Bing articles that name no street yet, to find one in the body.
-  const toRead = out.filter(a => a.via === 'bing' && !a.street && a.kind !== null)
+  const toRead = out.filter(a => a.via !== 'gnews' && !a.street && a.kind !== null)
     .slice(0, Math.max(0, Math.min(8, Math.floor((budget.left - 2) / 2))));
   budget.left -= toRead.length * 2;    // jina, then possibly the raw page
   await Promise.all(toRead.map(async a => {

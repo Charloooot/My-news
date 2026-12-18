@@ -262,3 +262,39 @@ test('an article read that never answers does not hold the refresh', async () =>
   assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
   assert.equal(out.length, 1);
 });
+
+// ── La Dépêche (regional press with one RSS feed per commune) ───────────────
+import { depecheFeed, parsePublisherRss } from '../local-collector.js';
+
+test('La Dépêche feed urls follow its commune slugs, only in its départements', () => {
+  assert.equal(depecheFeed({ code: '31561', nom: "L'Union" }), 'https://www.ladepeche.fr/communes/lunion,31561/rss.xml');
+  assert.equal(depecheFeed({ code: '31506', nom: 'Saint-Orens-de-Gameville' }), 'https://www.ladepeche.fr/communes/saint-orens-de-gameville,31506/rss.xml');
+  assert.equal(depecheFeed({ code: '81004', nom: 'Albi' }), 'https://www.ladepeche.fr/communes/albi,81004/rss.xml');
+  assert.equal(depecheFeed({ code: '69123', nom: 'Lyon' }), null);
+  assert.equal(depecheFeed({ code: '34172', nom: 'Montpellier' }), null);
+});
+
+test('publisher RSS keeps direct links, summaries and dates', () => {
+  const items = parsePublisherRss(fx('depeche-balma.xml'), 'La Dépêche', 'depeche');
+  assert.ok(items.length >= 3);
+  assert.ok(items.every(i => i.url.startsWith('https://www.ladepeche.fr/') && i.via === 'depeche' && i.src === 'ladepeche.fr'));
+  assert.ok(items.every(i => /^\d{4}-\d{2}-\d{2}$/.test(i.date) && typeof i.desc === 'string'));
+});
+
+test('the recent refresh reads La Dépêche commune feeds and files articles under that commune', async () => {
+  const feed = `<rss><channel><item><title>Incendie dans un garage cette nuit, les pompiers mobilisés</title><description>Un garage a pris feu avenue des Arènes.</description><pubDate>${new Date().toUTCString()}</pubDate><link>https://www.ladepeche.fr/2026/12/18/incendie-garage-1.php</link></item></channel></rss>`;
+  const hosts = [];
+  const out = await withFetch(async (u) => { hosts.push(new URL(u).hostname); return new Response(String(u).includes('ladepeche.fr/communes/balma,31044') ? feed : (String(u).includes('api-adresse') ? 'id,q,citycode\n' : '<rss><channel></channel></rss>')); }, () =>
+    refreshRecent({}, { communes: [{ code: '31044', nom: 'Balma', centre: [1.5, 43.61], population: 17772 }], quartiers: [] }, { left: 40 }, async () => '', '31044'));
+  assert.ok(hosts.includes('www.ladepeche.fr'));
+  assert.equal(out.length, 1);
+  assert.deepEqual([out[0].commune, out[0].via, out[0].kind], ['31044', 'depeche', 'inc']);
+  assert.ok(out[0].url.startsWith('https://www.ladepeche.fr/'));
+});
+
+test('no La Dépêche request outside its départements', async () => {
+  const hosts = [];
+  await withFetch(async (u) => { hosts.push(new URL(u).hostname); return new Response('<rss><channel></channel></rss>'); }, () =>
+    refreshRecent({}, { communes: [{ code: '69123', nom: 'Lyon', centre: [4.83, 45.76], population: 520000 }], quartiers: [] }, { left: 40 }, async () => '', '69123'));
+  assert.ok(!hosts.includes('www.ladepeche.fr'));
+});
