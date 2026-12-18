@@ -58,3 +58,12 @@ test('timeline sizes', () => {
   assert.equal(months.at(-1).key, '2026-12');
   assert.equal(months.find(b => b.key === '2026-03').inc, 1);
 });
+
+test('the world map adds borders and place names, LOCAL stays clean', () => {
+  const world = holoMapStyle({ world: true });
+  const ids = world.layers.map(l => l.id);
+  for (const id of ['boundary', 'place-country', 'place-city']) assert.ok(ids.includes(id), id);
+  assert.match(world.glyphs, /^https:\/\/tiles\.openfreemap\.org\/fonts\/\{fontstack\}\/\{range\}\.pbf$/);
+  const local = holoMapStyle();
+  assert.ok(!local.layers.some(l => l.type === 'symbol' || l.id === 'boundary'));
+});

@@ -140,8 +140,8 @@ test('quartiers fall back to an Overpass mirror', async () => {
     return new Response(JSON.stringify({ elements: [{ lon: 1.49, lat: 43.61, tags: { name: 'Lasbordes' } }] }), { status: 200 });
   };
   try {
-    const q = await fetchQuartiers([{ nom: 'Balma', centre: [1.5, 43.61] }], { left: 40 });
-    assert.deepEqual(q, [{ name: 'Lasbordes', ll: [1.49, 43.61] }]);
+    const q = await fetchQuartiers([{ code: '31044', nom: 'Balma', centre: [1.5, 43.61] }], { left: 40 });
+    assert.deepEqual(q, [{ name: 'Lasbordes', ll: [1.49, 43.61], commune: '31044' }]);
     assert.notEqual(hosts[0], hosts[1]);
   } finally { globalThis.fetch = realFetch; }
 });
@@ -168,4 +168,97 @@ test('a Bing result that names no commune of the territory is dropped', async ()
     const out = await refreshRecent({}, state, { left: 40 }, async () => '', '29083');
     assert.deepEqual(out.map(a => a.title), ["Île-de-Sein : la digue n'est toujours pas reconstruite après la tempête"]);
   } finally { globalThis.fetch = realFetch; }
+});
+
+// ── Final review fixes ──────────────────────────────────────────────────────
+const rssOf = (titles) => `<rss><channel>${titles.map((t, i) => `<item><title>${t} - ladepeche.fr</title><link>https://news.google.com/rss/articles/${i}</link><pubDate>Mon, 15 Jun 2026 08:00:00 GMT</pubDate><source url="https://www.ladepeche.fr">ladepeche.fr</source></item>`).join('')}</channel></rss>`;
+async function withFetch(handler, fn) {
+  const real = globalThis.fetch;
+  globalThis.fetch = handler;
+  try { return await fn(); } finally { globalThis.fetch = real; }
+}
+
+test('searching L\'Union does not pull European Union stories', async () => {
+  const titles = ["L'Union européenne lance un chantier de 2 milliards", "Bruxelles : l'Union européenne ouvre une enquête", "L'Union : incendie dans un entrepôt route de Bessières"];
+  const r = await withFetch(async (u) => new Response(String(u).includes('api-adresse') ? 'id,q,citycode\n' : rssOf(titles)), () =>
+    collectMonth({}, { communes: [{ code: '31561', nom: "L'Union", centre: [1.48, 43.65], population: 12638 }], quartiers: [] }, '2026-06', { left: 40 }, Date.UTC(2026, 11, 18), '31561'));
+  assert.deepEqual(r.added.map(a => a.title), ["L'Union : incendie dans un entrepôt route de Bessières"]);
+});
+
+test('hyphenated names do not match longer place names, d\' prefix does', () => {
+  const communes = [{ code: '31488', nom: 'Saint-Jean' }, { code: '31022', nom: 'Aucamville' }, { code: '97411', nom: 'Saint-Louis' }];
+  assert.equal(findCommune('Incendie à Saint-Jean-de-Luz cette nuit', communes), null);
+  assert.equal(findCommune('Port-Saint-Louis-du-Rhône : une usine ferme', communes), null);
+  assert.equal(findCommune("Le maire d'Aucamville annonce un chantier", communes), '31022');
+  assert.equal(findCommune('Saint-Jean : la mairie rénove la place', communes), '31488');
+});
+
+import { geocode } from '../local-collector.js';
+test('a street never spans a line break', () => {
+  assert.equal(extractStreet('Accident avenue de Toulouse\nLe maire réagit'), 'avenue de Toulouse');
+});
+
+test('geocode maps results by row id, and only to streets or addresses', async () => {
+  let sent = '';
+  const csv = 'id,q,citycode,longitude,latitude,result_score,result_type,result_label\n' +
+    '1,rue B,31044,,,,,\n' +
+    '0,rue A,31555,1.44,43.6,0.95,street,Rue A 31000 Toulouse\n' +
+    '2,rue C,31044,1.5,43.61,0.9,municipality,Balma\n';
+  const hits = await withFetch(async (u, init) => { sent = await new Response(init.body).text(); return new Response(csv); },
+    () => geocode([{ q: 'rue A', citycode: '31555' }, { q: 'rue B', citycode: '31044' }, { q: 'rue C', citycode: '31044' }], { left: 40 }));
+  assert.ok(sent.includes('id,q,citycode'));
+  assert.deepEqual([...hits.keys()], [0]);
+  assert.deepEqual(hits.get(0).ll, [1.44, 43.6]);
+});
+
+test('quartiers belong to their nearest commune, generic names are dropped', async () => {
+  const communes = [{ code: '31044', nom: 'Balma', centre: [1.5037, 43.6108] }, { code: '31561', nom: "L'Union", centre: [1.483, 43.6515] }];
+  const q = await withFetch(async () => new Response(JSON.stringify({ elements: [
+    { lon: 1.49, lat: 43.61, tags: { name: 'Lasbordes' } }, { lon: 1.484, lat: 43.65, tags: { name: 'Gare' } }, { lon: 1.482, lat: 43.652, tags: { name: 'Belbèze' } },
+  ] })), () => fetchQuartiers(communes, { left: 40 }));
+  assert.deepEqual(q.map(x => [x.name, x.commune]), [['Lasbordes', '31044'], ['Belbèze', '31561']]);
+});
+
+test("an article is only placed at a quartier of its own commune", async () => {
+  const state = {
+    communes: [{ code: '31044', nom: 'Balma', centre: [1.5037, 43.6108], population: 17772 }, { code: '31561', nom: "L'Union", centre: [1.483, 43.6515], population: 12638 }],
+    quartiers: [{ name: 'Belbèze', ll: [1.482, 43.652], commune: '31561' }, { name: 'Lasbordes', ll: [1.49, 43.61], commune: '31044' }],
+  };
+  const r = await withFetch(async (u) => new Response(String(u).includes('api-adresse') ? 'id,q,citycode\n' : rssOf(['Balma : cambriolage près de Belbèze', 'Balma : incendie à Lasbordes'])), () =>
+    collectMonth({}, state, '2026-06', { left: 40 }, Date.UTC(2026, 11, 18), '31044'));
+  const byTitle = Object.fromEntries(r.added.map(a => [a.title, a.place.level + ':' + a.place.label]));
+  assert.equal(byTitle['Balma : cambriolage près de Belbèze'], 'commune:Balma');
+  assert.equal(byTitle['Balma : incendie à Lasbordes'], 'quartier:Lasbordes');
+});
+
+const bigTerritory = () => [
+  { code: '75056', nom: 'Paris', centre: [2.35, 48.86], population: 2103778 },
+  ...Array.from({ length: 51 }, (_, i) => ({ code: `92${String(i).padStart(3, '0')}`, nom: `Ville${i}`, centre: [2.3 + i * 0.002, 48.9], population: 20000 + i * 1000 })),
+];
+
+test('a Paris-size territory fits the budget and completes', async () => {
+  const q = buildQueries(bigTerritory(), { after: '2026-06-01', before: '2026-07-01' }, '75056');
+  assert.ok(q.length <= 13, `queries=${q.length}`);
+  assert.ok(q.some(s => s.startsWith('"Paris" after:')));
+  let calls = 0;
+  const r = await withFetch(async (u) => { calls++; return new Response(String(u).includes('api-adresse') ? 'id,q,citycode\n' : rssOf(['Paris : incendie dans un immeuble'])); }, () =>
+    collectMonth({}, { communes: bigTerritory(), quartiers: [] }, '2026-06', { left: 40 }, Date.UTC(2026, 11, 18), '75056'));
+  assert.equal(r.status, 'done');
+  assert.ok(calls <= 40, `calls=${calls}`);
+});
+
+test('the recent refresh of a Paris-size territory still asks Bing', async () => {
+  let bing = 0;
+  await withFetch(async (u) => { if (String(u).includes('bing.com')) bing++; return new Response('<rss><channel></channel></rss>'); }, () =>
+    refreshRecent({}, { communes: bigTerritory(), quartiers: [] }, { left: 34 }, async () => '', '75056'));
+  assert.equal(bing, 5);
+});
+
+test('an article read that never answers does not hold the refresh', async () => {
+  const bing = `<rss><channel><item><title>Balma : un incendie détruit un hangar</title><link>http://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2fwww.ladepeche.fr%2fa&amp;c=1</link><description>À Balma…</description><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`;
+  const t0 = Date.now();
+  const out = await withFetch(async (u) => new Response(String(u).includes('bing.com') ? bing : (String(u).includes('api-adresse') ? 'id,q,citycode\n' : '<rss><channel></channel></rss>')), () =>
+    refreshRecent({}, { communes: [{ code: '31044', nom: 'Balma', centre: [1.5, 43.61], population: 17772 }], quartiers: [] }, { left: 40 }, () => new Promise(() => {}), '31044', { readTimeoutMs: 200 }));
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  assert.equal(out.length, 1);
 });

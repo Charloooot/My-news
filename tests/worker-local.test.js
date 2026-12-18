@@ -1,0 +1,69 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import worker from '../worker.js';
+
+// A lone commune (no EPCI) keeps geo.api simple; Google/Bing/BAN/Overpass are faked.
+const COMMUNE = { nom: 'Île-de-Sein', code: '29083', codeEpci: null, centre: { type: 'Point', coordinates: [-4.85, 48.04] }, population: 250 };
+const day = (d) => new Date(Date.now() - d * 864e5).toUTCString();
+const rss = (items) => `<rss><channel>${items.map(([t, d], i) => `<item><title>${t} - ouest-france.fr</title><link>https://news.google.com/rss/articles/${i}</link><pubDate>${d}</pubDate><source url="https://www.ouest-france.fr">ouest-france.fr</source></item>`).join('')}</channel></rss>`;
+
+function setup({ failPut = false } = {}) {
+  const store = new Map();
+  const stats = { puts: 0, google: 0 };
+  const env = { NEWS: {
+    get: async (k, t) => store.has(k) ? (t === 'json' ? JSON.parse(store.get(k)) : store.get(k)) : null,
+    put: async (k, v) => { stats.puts++; if (failPut) throw new Error('KV put() limit exceeded for the day'); store.set(k, v); },
+  } };
+  globalThis.fetch = async (u) => {
+    u = String(u);
+    if (u.includes('geo.api.gouv.fr')) return new Response(JSON.stringify(COMMUNE));
+    if (u.includes('news.google.com')) {
+      stats.google++;
+      return new Response(u.includes('when%3A3d')
+        ? rss([['Île-de-Sein : incendie au port', day(1)]])
+        : rss([['Île-de-Sein : la digue sera reconstruite, chantier en 2026', 'Mon, 15 Jun 2026 08:00:00 GMT']]));
+    }
+    if (u.includes('overpass')) return new Response(JSON.stringify({ elements: [] }));
+    if (u.includes('api-adresse')) return new Response('id,q,citycode\n');
+    return new Response('<rss><channel></channel></rss>');
+  };
+  const call = async (path) => { const r = await worker.fetch(new Request('https://x' + path), env, { waitUntil() {} }); return [r.status, await r.json()]; };
+  return { call, stats };
+}
+const realFetch = globalThis.fetch;
+test.afterEach(() => { globalThis.fetch = realFetch; });
+
+test('/local/fill only accepts months of the last 12', async () => {
+  const { call } = setup();
+  assert.equal((await call('/local/fill?commune=29083&month=1999-01'))[0], 400);
+  assert.equal((await call('/local/fill?commune=29083&month=2099-12'))[0], 400);
+});
+
+test('a done month is served from storage without collecting or writing again', async () => {
+  const { call, stats } = setup();
+  const [s1, j1] = await call('/local/fill?commune=29083&month=2026-06');
+  assert.equal(s1, 200);
+  assert.equal(j1.status, 'done');
+  assert.equal(j1.articles.length, 1);
+  const puts = stats.puts, google = stats.google;
+  const [, j2] = await call('/local/fill?commune=29083&month=2026-06');
+  assert.equal(j2.status, 'done');
+  assert.equal(j2.articles.length, 1);
+  assert.equal(stats.puts, puts);
+  assert.equal(stats.google, google);
+});
+
+test('/local returns the last 60 days only', async () => {
+  const { call } = setup();
+  await call('/local/fill?commune=29083&month=2026-06');
+  const [s, j] = await call('/local?commune=29083');
+  assert.equal(s, 200);
+  assert.deepEqual(j.articles.map(a => a.title), ['Île-de-Sein : incendie au port']);
+});
+
+test('a failing KV write still answers', async () => {
+  const { call } = setup({ failPut: true });
+  const [s, j] = await call('/local?commune=29083');
+  assert.equal(s, 200);
+  assert.equal(j.articles.length, 1);
+});

@@ -6,7 +6,8 @@ const DAY = 864e5;
 // ── Holographic map style (MapLibre, OpenFreeMap vector tiles) ──────────────
 // Dark ink ground, cyan neon roads dimmed when zoomed out, blue-night water,
 // translucent cyan building volumes with a glowing footprint from zoom 13.
-export function holoMapStyle({ buildings = true } = {}) {
+// `world: true` (the global MAP view) adds country borders and place names.
+export function holoMapStyle({ buildings = true, world = false } = {}) {
   const layers = [
     { id: 'bg', type: 'background', paint: { 'background-color': '#02060e' } },
     { id: 'park', type: 'fill', source: 'omt', 'source-layer': 'park', paint: { 'fill-color': '#031512', 'fill-opacity': 0.8 } },
@@ -34,12 +35,29 @@ export function holoMapStyle({ buildings = true } = {}) {
         'fill-extrusion-opacity': 0.78,
         'fill-extrusion-vertical-gradient': true } },
   );
-  return {
+  const style = {
     version: 8,
     light: { anchor: 'viewport', color: '#9ff3ff', intensity: 0.35, position: [1.3, 200, 35] },
     sources: { omt: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' } },
     layers,
   };
+  if (world) {
+    style.glyphs = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
+    const label = (id, filter, minzoom, maxzoom, size, color, spacing) => ({
+      id, type: 'symbol', source: 'omt', 'source-layer': 'place', filter, minzoom, maxzoom,
+      layout: { 'text-field': ['coalesce', ['get', 'name:fr'], ['get', 'name:latin'], ['get', 'name']], 'text-font': ['Noto Sans Regular'],
+        'text-size': size, 'text-letter-spacing': spacing, 'text-transform': 'uppercase', 'text-max-width': 8 },
+      paint: { 'text-color': color, 'text-halo-color': 'rgba(2,6,14,0.9)', 'text-halo-width': 1.2 },
+    });
+    layers.push(
+      { id: 'boundary', type: 'line', source: 'omt', 'source-layer': 'boundary',
+        filter: ['all', ['==', ['get', 'admin_level'], 2], ['!=', ['get', 'maritime'], 1]],
+        paint: { 'line-color': '#00f0ff', 'line-opacity': 0.45, 'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.5, 6, 1.2] } },
+      label('place-country', ['==', ['get', 'class'], 'country'], 1, 7, ['interpolate', ['linear'], ['zoom'], 2, 9, 6, 13], 'rgba(207,234,255,0.75)', 0.18),
+      label('place-city', ['in', ['get', 'class'], ['literal', ['city', 'town']]], 4, 24, ['interpolate', ['linear'], ['zoom'], 4, 9, 12, 13], 'rgba(0,240,255,0.8)', 0.08),
+    );
+  }
+  return style;
 }
 
 // ── Periods ─────────────────────────────────────────────────────────────────

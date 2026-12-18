@@ -155,7 +155,9 @@ const STREET_TYPES = ['rue', 'avenue', 'av.', 'boulevard', 'bd', 'place', 'allé
 const typeAlt = STREET_TYPES.map(w => `[${w[0].toUpperCase()}${w[0]}]${w.slice(1).replace('.', '\\.')}`).join('|');
 const LINK = "(?:de la |de l['’]|des |du |de |d['’]|la |le |les |et )";
 const NAME = "\\p{Lu}[\\p{L}'’-]*";
-const STREET_RE = new RegExp(`(?:\\b(\\d{1,4}(?:\\s?(?:bis|ter))?),?\\s+)?\\b(${typeAlt})\\s+(${LINK}?${NAME}(?:\\s+${LINK}?${NAME}){0,3})`, 'u');
+// Spaces only ([ \t]), never a line break: text read from an article must not
+// glue a street to the next line.
+const STREET_RE = new RegExp(`(?:\\b(\\d{1,4}(?:[ \\t]?(?:bis|ter))?),?[ \\t]+)?\\b(${typeAlt})[ \\t]+(${LINK}?${NAME}(?:[ \\t]+${LINK}?${NAME}){0,3})`, 'u');
 
 export function extractStreet(text) {
   const m = String(text || '').match(STREET_RE);
@@ -163,17 +165,38 @@ export function extractStreet(text) {
   return [m[1], m[2], m[3]].filter(Boolean).join(' ').trim();
 }
 
-const NOT_A_PLACE = /^\s+(?:européenne|africaine|nationale|sacrée|des |de la |du )/;
+const NOT_A_PLACE = /^\s+(?:européenne|africaine|nationale|sacrée|des |de la |du )/i;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-export function findCommune(text, communes) {
-  const t = String(text || '').replace(/[’‘]/g, "'");
-  const byLength = [...communes].sort((a, b) => b.nom.length - a.nom.length);
-  for (const c of byLength) {
-    const re = new RegExp(`(?<![\\p{L}'])${esc(c.nom.replace(/[’‘]/g, "'"))}(?![\\p{L}])`, 'gu');
-    for (const m of t.matchAll(re)) {
-      if (!NOT_A_PLACE.test(t.slice(m.index + m[0].length))) return c.code;
-    }
+const apos = (s) => String(s || '').replace(/[’‘]/g, "'");
+// A name matches as a whole place name: not inside a longer hyphenated name
+// (Saint-Jean ≠ Saint-Jean-de-Luz), but « d'Aucamville » still counts.
+// Regexes are compiled once per name (CPU: the free plan allows 10 ms).
+const NAME_RE = new Map();
+function nameRe(nom, flags = 'gu') {
+  const key = flags + '|' + nom;
+  let re = NAME_RE.get(key);
+  if (!re) {
+    re = new RegExp(`(?<![\\p{L}-])${esc(apos(nom))}(?![\\p{L}]|-\\p{L})`, flags);
+    if (NAME_RE.size > 5000) NAME_RE.clear();
+    NAME_RE.set(key, re);
   }
+  re.lastIndex = 0;
+  return re;
+}
+// 'place' — named as a place at least once; 'other' — the name only appears as
+// something else (« l'Union européenne »); 'none' — not in the text at all.
+export function mentionAs(text, nom) {
+  const t = apos(text);
+  let seen = false;
+  for (const m of t.matchAll(nameRe(nom, 'giu'))) {
+    seen = true;
+    if (m[0] === apos(nom) && !NOT_A_PLACE.test(t.slice(m.index + m[0].length))) return 'place';
+  }
+  return seen ? 'other' : 'none';
+}
+export function findCommune(text, communes) {
+  const byLength = [...communes].sort((a, b) => b.nom.length - a.nom.length);
+  for (const c of byLength) if (mentionAs(text, c.nom) === 'place') return c.code;
   return null;
 }
 
@@ -226,17 +249,23 @@ const MAX_NAMES = 8, MAX_QUERY = 400, BIG_CITY = 100000;
 // 100 slots and a town like Balma (17 700) vanishes. The searched commune
 // always gets its own query too — it is the one the user is looking at.
 const OWN_QUERY = 15000;
+// …but at most this many own queries (searched commune first, then the most
+// populous): around Paris nearly every commune is above 15 000, and 50 queries
+// would never fit the 40-subrequest budget.
+const MAX_OWN = 6;
 const rangeSuffix = (range) => range ? `after:${range.after} before:${range.before}` : 'when:3d';
 
 // → [{ q, names }] ; names = the communes the query asks for
 function queryGroups(communes, range, focus = null) {
   const suffix = ' ' + rangeSuffix(range);
   const sorted = [...communes].sort((a, b) => (b.population || 0) - (a.population || 0));
+  const key = (c) => c.code ?? c.nom;
+  const own = new Set([focus, ...sorted.filter(c => (c.population || 0) > OWN_QUERY).map(key)].filter(Boolean).slice(0, MAX_OWN));
   const groups = [];
   let cur = [];
   const flush = () => { if (cur.length) groups.push(cur); cur = []; };
   for (const c of sorted) {
-    if ((c.population || 0) > OWN_QUERY || c.code === focus) { groups.push([c]); continue; }
+    if (own.has(key(c))) { groups.push([c]); continue; }
     const next = [...cur, c];
     const len = next.map(x => `"${x.nom}"`).join(' OR ').length + suffix.length;
     if (next.length > MAX_NAMES || len > MAX_QUERY) { flush(); cur = [c]; } else cur = next;
@@ -249,10 +278,10 @@ export function buildQueries(communes, range, focus = null) {
 }
 
 // ── Placing articles ────────────────────────────────────────────────────────
-function quartierIn(text, quartiers) {
+function quartierIn(text, quartiers, code) {
   for (const qr of quartiers || []) {
-    const re = new RegExp(`(?<![\\p{L}])${esc(qr.name)}(?![\\p{L}])`, 'u');
-    if (re.test(text)) return qr;
+    if (qr.commune !== code) continue;   // a « Gare » in another commune is not this one
+    if (mentionAs(text, qr.name) === 'place') return qr;
   }
   return null;
 }
@@ -261,10 +290,16 @@ function quartierIn(text, quartiers) {
 function toArticle(raw, text, state, fallbackCommune) {
   const cls = classify(text);
   if (cls.kind === 'noise') return null;
-  const code = findCommune(text, state.communes) || fallbackCommune;
+  let code = findCommune(text, state.communes);
+  if (!code && fallbackCommune) {
+    // Google matched the commune's name somewhere: keep it, unless the text
+    // only uses that name for something else (« l'Union européenne »).
+    const fb = state.communes.find(c => c.code === fallbackCommune);
+    if (fb && mentionAs(text, fb.nom) !== 'other') code = fallbackCommune;
+  }
   if (!code) return null;
   const commune = state.communes.find(c => c.code === code);
-  const qr = quartierIn(text, state.quartiers);
+  const qr = quartierIn(text, state.quartiers, code);
   return {
     id: articleId(raw.title, raw.src), title: raw.title, url: raw.url, src: raw.src, srcName: raw.srcName,
     via: raw.via, date: raw.date, kind: cls.kind, sub: cls.sub, commune: code,
@@ -278,7 +313,9 @@ function toArticle(raw, text, state, fallbackCommune) {
 export async function geocode(rows, budget) {
   const out = new Map();
   if (!rows.length) return out;
-  const csv = 'q,citycode\n' + rows.map(r => `"${r.q.replace(/"/g, '""')}",${r.citycode}`).join('\n');
+  // Results are mapped back by our own `id` column, never by line position.
+  const clean = (q) => q.replace(/\s+/g, ' ').trim().replace(/"/g, '""');
+  const csv = 'id,q,citycode\n' + rows.map((r, i) => `${i},"${clean(r.q)}",${r.citycode}`).join('\n');
   const form = new FormData();
   form.append('data', new Blob([csv], { type: 'text/csv' }), 'rows.csv');
   form.append('columns', 'q');
@@ -287,12 +324,14 @@ export async function geocode(rows, budget) {
   const lines = text.trim().split('\n');
   const head = parseCsvLine(lines[0]);
   const col = (n) => head.indexOf(n);
-  lines.slice(1).forEach((line, i) => {
+  for (const line of lines.slice(1)) {
     const f = parseCsvLine(line);
-    const score = +f[col('result_score')];
-    if (!(score >= 0.6)) return;
-    out.set(i, { ll: [+f[col('longitude')], +f[col('latitude')]], level: f[col('result_type')] === 'housenumber' ? 'address' : 'street', label: f[col('result_label')] });
-  });
+    const i = Number(f[col('id')]);
+    const type = f[col('result_type')];
+    if (!Number.isInteger(i) || i < 0 || i >= rows.length) continue;
+    if (!(Number(f[col('result_score')]) >= 0.6) || (type !== 'housenumber' && type !== 'street')) continue;
+    out.set(i, { ll: [+f[col('longitude')], +f[col('latitude')]], level: type === 'housenumber' ? 'address' : 'street', label: f[col('result_label')] });
+  }
   return out;
 }
 function parseCsvLine(line) {
@@ -360,21 +399,24 @@ export async function collectMonth(env, state, month, budget, nowMs = Date.now()
 }
 
 // ── Recent news (last days): Google + Bing, reading Bing articles ────────────
-export async function refreshRecent(env, state, budget, readText, focus = null) {
+const READ_TIMEOUT_MS = 8000;     // a publisher page that hangs must not hold /local
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+export async function refreshRecent(env, state, budget, readText, focus = null, { readTimeoutMs = READ_TIMEOUT_MS } = {}) {
   const raws = [];
   const byPop = [...state.communes].sort((a, b) => (b.population || 0) - (a.population || 0));
   const top = [...byPop.filter(c => c.code === focus), ...byPop.filter(c => c.code !== focus)].slice(0, 5);
+  // Bing first: its 5 fetches take their budget before Google's queries.
   await Promise.all([
-    ...queryGroups(state.communes, null, focus).map(async g => {
-      try {
-        for (const it of parseGoogleNewsRss(await (await spend(budget, gnewsUrl(g.q))).text()))
-          raws.push({ it, text: it.title, single: g.names.length === 1 ? g.names[0].code : null });
-      } catch { /* keep what we have */ }
-    }),
     ...top.map(async c => {
       try {
         for (const it of parseBingNewsRss(await (await spend(budget, bingUrl(`"${c.nom}"`))).text()))
           raws.push({ it, text: `${it.title}. ${it.desc || ''}`, single: null });   // Bing ignores quotes: the text must name a commune
+      } catch { /* keep what we have */ }
+    }),
+    ...queryGroups(state.communes, null, focus).map(async g => {
+      try {
+        for (const it of parseGoogleNewsRss(await (await spend(budget, gnewsUrl(g.q))).text()))
+          raws.push({ it, text: it.title, single: g.names.length === 1 ? g.names[0].code : null });
       } catch { /* keep what we have */ }
     }),
   ]);
@@ -389,7 +431,7 @@ export async function refreshRecent(env, state, budget, readText, focus = null) 
     .slice(0, Math.max(0, Math.min(8, Math.floor((budget.left - 2) / 2))));
   budget.left -= toRead.length * 2;    // jina, then possibly the raw page
   await Promise.all(toRead.map(async a => {
-    try { a.street = extractStreet(String(await readText(a.url) || '').slice(0, 4000)); }
+    try { a.street = extractStreet(String(await withTimeout(readText(a.url), readTimeoutMs) || '').slice(0, 4000)); }
     catch { /* article stays at its commune */ }
   }));
   return placeStreets(out, budget);
@@ -433,15 +475,18 @@ export async function fetchQuartiers(communes, budget) {
   const bbox = [Math.min(...lats) - pad, Math.min(...lons) - pad, Math.max(...lats) + pad, Math.max(...lons) + pad].map(x => x.toFixed(4)).join(',');
   const q = `[out:json][timeout:20];node[place~"^(suburb|quarter|neighbourhood)$"][name](${bbox});out 400;`;
   const communeNames = new Set(communes.map(c => c.nom));
+  const nearest = (ll) => communes.reduce((best, c) => { const d = km(ll, c.centre); return d < best.d ? { d, code: c.code } : best; }, { d: Infinity, code: null }).code;
   for (const host of OVERPASS) {
     try {
-      const j = await (await spend(budget, host, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 25000)).json();
+      const j = await (await spend(budget, host, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 12000)).json();
       return (j.elements || [])
-        .filter(e => e.tags?.name && e.tags.name.length >= 4 && !communeNames.has(e.tags.name))
-        .map(e => ({ name: e.tags.name, ll: [e.lon, e.lat] }));
+        .filter(e => e.tags?.name && e.tags.name.length >= 4 && !communeNames.has(e.tags.name) && !GENERIC_QUARTIER.test(e.tags.name))
+        .map(e => ({ name: e.tags.name, ll: [e.lon, e.lat], commune: nearest([e.lon, e.lat]) }));
     } catch (e) { console.warn('quartiers', e.message); }
   }
   return [];
 }
+// Names every town has: they would place an article anywhere.
+const GENERIC_QUARTIER = /^(?:centre(?:-ville)?|gare|port|bourg|village|quartier|zone industrielle|zone artisanale|zi|za|le bourg|la gare)$/i;
 // The main Overpass instance is often overloaded (502/504): try a mirror next.
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];

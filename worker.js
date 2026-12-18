@@ -388,64 +388,109 @@ const noStore = (data, status = 200) => {
   r.headers.set('Cache-Control', 'no-store');
   return r;
 };
-const LOCAL_STALE_MS = 3 * 3600e3;
-const shown = (articles) => articles.filter(a => a.kind === 'inc' || a.kind === 'pro');
-async function localState(insee, env, budget) {
+// Storage: one small KV key for the territory (communes, quartiers) and one
+// key per month (`local:<id>:<YYYY-MM>` = { status, filledAt, updated,
+// articles }). A month is read alone, so a year of a big city never has to be
+// parsed in one go (CPU: 10 ms on the free plan). KV writes are shared with the
+// news crons (1 000/day): write only when something changed, and never let a
+// failed write break the answer.
+const LOCAL_STALE_MS = 3 * 3600e3;     // recent refresh
+const MONTH_STALE_MS = 6 * 3600e3;     // re-collect the running month at most every 6 h
+const RECENT_DAYS = 62;                // /local answers the 30-day view and the 30 days before
+const shown = (articles) => (articles || []).filter(a => a.kind === 'inc' || a.kind === 'pro');
+const monthOf = (ms) => new Date(ms).toISOString().slice(0, 7);
+const shiftMonth = (m, n) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); };
+const lastTwelve = (now) => Array.from({ length: 12 }, (_, i) => shiftMonth(monthOf(now), -i));
+const monthEnded = (m, now) => Date.parse(shiftMonth(m, 1) + '-01T00:00:00Z') <= now;
+
+async function kvGet(env, key) {
+  if (!env.NEWS) return null;
+  try { return await env.NEWS.get(key, 'json'); } catch (e) { console.warn('kv get', key, e.message); return null; }
+}
+async function kvPut(env, key, value) {
+  if (!env.NEWS) return;
+  try { await env.NEWS.put(key, JSON.stringify(value)); } catch (e) { console.warn('kv put', key, e.message); }
+}
+const monthKey = (id, m) => `local:${id}:${m}`;
+const emptyMonth = () => ({ status: null, filledAt: null, updated: null, articles: [] });
+
+async function localMeta(insee, env, budget) {
   const t = await loadTerritory(insee);   // 3 geo.api calls
   budget.left -= 3;
-  const stored = env.NEWS ? await env.NEWS.get('local:' + t.id, 'json') : null;
-  const state = stored || { ...t, quartiers: [], months: {}, updated: null, articles: [] };
+  const stored = await kvGet(env, 'local:' + t.id);
+  const meta = stored || { id: t.id, name: t.name, epci: t.epci, communes: t.communes, quartiers: [], quartiersAt: null };
+  let dirty = !stored;
   // Quartiers come from Overpass, which is often busy: retry at most once a day.
-  if (!state.quartiers.length && Date.now() - Date.parse(state.quartiersAt || 0) > 864e5) {
-    state.quartiers = await fetchQuartiers(state.communes, budget);
-    state.quartiersAt = new Date().toISOString();
+  if (!meta.quartiers.length && Date.now() - Date.parse(meta.quartiersAt || 0) > 864e5) {
+    meta.quartiers = await fetchQuartiers(meta.communes, budget);
+    meta.quartiersAt = new Date().toISOString();
+    dirty = true;
   }
-  return state;
+  if (dirty) await kvPut(env, 'local:' + meta.id, meta);
+  return { ...meta, searched: insee };
 }
-const saveLocal = (env, state) => env.NEWS ? env.NEWS.put('local:' + state.id, JSON.stringify(state)) : null;
-const publicState = (s) => ({ ...s, articles: shown(s.articles) });
+async function withMeta(reqUrl, env, budget) {
+  const insee = reqUrl.searchParams.get('commune') || '';
+  if (!INSEE_RE.test(insee)) return { error: noStore({ error: 'bad commune' }, 400) };
+  try { return { insee, meta: await localMeta(insee, env, budget) }; }
+  catch (e) { if (e.message === 'bad commune') return { error: noStore({ error: 'bad commune' }, 400) }; throw e; }
+}
+const publicMeta = (m) => ({ id: m.id, name: m.name, epci: m.epci, searched: m.searched, communes: m.communes });
 
 async function handleLocal(reqUrl, env) {
-  const insee = reqUrl.searchParams.get('commune') || '';
-  if (!INSEE_RE.test(insee)) return noStore({ error: 'bad commune' }, 400);
   const budget = { left: 40 };
-  let state;
-  try { state = await localState(insee, env, budget); }
-  catch (e) { if (e.message === 'bad commune') return noStore({ error: 'bad commune' }, 400); throw e; }
-  if (!state.updated || Date.now() - Date.parse(state.updated) > LOCAL_STALE_MS) {
-    const recent = await refreshRecent(env, state, budget, extractArticleText, insee);
-    const pending = [...recent, ...state.articles.filter(a => a.kind === null)];
-    await classifyPending(env, pending, budget);
-    state.articles = mergeArticles(state.articles, recent);
-    state.updated = new Date().toISOString();
-    await saveLocal(env, state);
+  const { insee, meta, error } = await withMeta(reqUrl, env, budget);
+  if (error) return error;
+  const now = Date.now();
+  const keys = [0, -1, -2].map(n => shiftMonth(monthOf(now), n));
+  const months = Object.fromEntries(await Promise.all(keys.map(async m => [m, (await kvGet(env, monthKey(meta.id, m))) || emptyMonth()])));
+  const cur = months[keys[0]];
+  if (!cur.updated || now - Date.parse(cur.updated) > LOCAL_STALE_MS) {
+    const recent = await refreshRecent(env, meta, budget, extractArticleText, insee);
+    await classifyPending(env, recent, budget);
+    const touched = new Set([keys[0]]);
+    for (const m of keys) {
+      const add = recent.filter(a => a.date.startsWith(m));
+      if (!add.length) continue;
+      months[m].articles = mergeArticles(months[m].articles, add, now);
+      touched.add(m);
+    }
+    cur.updated = new Date(now).toISOString();
+    await Promise.all([...touched].map(m => kvPut(env, monthKey(meta.id, m), months[m])));
   }
-  return noStore(publicState(state));
+  const since = new Date(now - RECENT_DAYS * 864e5).toISOString().slice(0, 10);
+  const articles = shown(keys.flatMap(m => months[m].articles)).filter(a => a.date >= since);
+  return noStore({ ...publicMeta(meta), updated: cur.updated, months: {}, articles });
 }
 
 async function handleLocalFill(reqUrl, env) {
-  const insee = reqUrl.searchParams.get('commune') || '';
   const month = reqUrl.searchParams.get('month') || '';
-  if (!INSEE_RE.test(insee)) return noStore({ error: 'bad commune' }, 400);
-  if (!MONTH_RE.test(month)) return noStore({ error: 'bad month' }, 400);
+  const now = Date.now();
+  if (!MONTH_RE.test(month) || !lastTwelve(now).includes(month)) return noStore({ error: 'bad month' }, 400);
   const budget = { left: 40 };
-  let state;
-  try { state = await localState(insee, env, budget); }
-  catch (e) { if (e.message === 'bad commune') return noStore({ error: 'bad commune' }, 400); throw e; }
-  if (state.months[month] === 'done') return noStore({ month, status: 'done', added: [] });
-  const { status, added } = await collectMonth(env, state, month, budget, Date.now(), insee);
+  const { insee, meta, error } = await withMeta(reqUrl, env, budget);
+  if (error) return error;
+  const key = monthKey(meta.id, month);
+  const mv = (await kvGet(env, key)) || emptyMonth();
+  const fresh = !monthEnded(month, now) && mv.filledAt && now - Date.parse(mv.filledAt) < MONTH_STALE_MS;
+  if (mv.status === 'done' || fresh) return noStore({ month, status: mv.status || 'partial', articles: shown(mv.articles) });
+  const { status, added } = await collectMonth(env, meta, month, budget, now, insee);
   await classifyPending(env, added, budget);
-  state.articles = mergeArticles(state.articles, added);
-  state.months[month] = status === 'done' || state.months[month] === 'done' ? 'done' : 'partial';
-  await saveLocal(env, state);
-  return noStore({ month, status, added: shown(added) });
+  const before = mv.articles.length, prevStatus = mv.status;
+  mv.articles = mergeArticles(mv.articles, added, now);
+  mv.status = status === 'done' ? 'done' : 'partial';
+  mv.filledAt = new Date(now).toISOString();
+  // The running month always records filledAt (so it is not re-collected for
+  // 6 h); an ended month is only written when it changed.
+  if (mv.articles.length !== before || mv.status !== prevStatus || !monthEnded(month, now)) await kvPut(env, key, mv);
+  return noStore({ month, status: mv.status, articles: shown(mv.articles) });
 }
 
 // Readable text of an article: jina reader first, then a raw paragraph scrape.
 async function extractArticleText(target) {
   let body = '';
   try {
-    const r = await fetch('https://r.jina.ai/' + target, { headers: { Accept: 'text/plain' } });
+    const r = await fetch('https://r.jina.ai/' + target, { headers: { Accept: 'text/plain' }, signal: AbortSignal.timeout(8000) });
     if (r.ok) {
       const t = await r.text();
       const i = t.indexOf('Markdown Content:');
@@ -454,7 +499,7 @@ async function extractArticleText(target) {
   } catch (_) { /* fall through to raw scrape */ }
   if (body.length < 80) {
     try {
-      const r = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 (wrld-news)' } });
+      const r = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 (wrld-news)' }, signal: AbortSignal.timeout(8000) });
       const html = (await r.text()).slice(0, MAX_HTML);
       body = scrapeParagraphs(html);
     } catch (_) { /* leave body empty */ }

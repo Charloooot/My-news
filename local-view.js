@@ -13,7 +13,8 @@ let ctx = null;          // { root, apiBase, loadMapLibre }
 let ml = null, map = null, mapReady = null;
 let gen = 0;             // bumps on every new search; stale results are dropped
 let open = false;
-let S = null;            // { state, searched, view, sel, markers: [], cards: [] }
+let S = null;            // { state, searched, view, sel } — null while a search loads
+let MARKERS = [];        // every marker on the map (signals, halos, cards), whatever search drew them
 let filling = 0;         // generation of the running backfill loop (0 = none)
 let rotating = false, lastT = 0;
 
@@ -114,7 +115,9 @@ function spin(t) { if (!rotating || !open) return; if (lastT) map.setBearing(map
 async function search(c) {
   const my = ++gen;
   filling = 0;
+  S = null;                       // the old territory can't be rendered or filled any more
   clearMarkers();
+  $('#lcTl').hidden = true; $('#lcBanner').hidden = true; $('#lcCtrl').hidden = true;
   $('#lcHint').hidden = true;
   showPanel(`<div class="lc-k">CHARGEMENT…</div><h3>${esc(c.nom)}</h3><div class="lc-k">Collecte des articles des 30 derniers jours.</div>`);
   const centre = c.centre?.coordinates || [2.35, 46.6];
@@ -131,7 +134,8 @@ async function search(c) {
   }
   if (my !== gen) return;
   const searched = state.communes.find(x => x.code === c.code) || { code: c.code, nom: c.nom, centre };
-  S = { state, searched, view: { mode: 'recent' }, sel: c.code, markers: [], cards: [] };
+  state.months = state.months || {};
+  S = { state, searched, view: { mode: 'recent' }, sel: c.code };
   $('#lcBrand').innerHTML = `<span class="lc-k">LOCAL // </span><b>${esc(state.name.toUpperCase())}</b><br><span class="lc-k">${state.communes.length} COMMUNE${state.communes.length > 1 ? 'S' : ''} · RECHERCHE « ${esc(c.nom.toUpperCase())} »</span>`;
   $('#lcCtrl').hidden = false;
   loadContours(state, c.code, my);
@@ -154,29 +158,32 @@ async function loadContours(state, searchedCode, my) {
 
 // ── Archives backfill: one month at a time, newest first ────────────────────
 async function fillLoop(my) {
-  if (!S || filling === my) return;
+  const s = S;                    // this loop only ever fills the search it started for
+  if (!s || filling === my) return;
   filling = my;
   const retried = new Set();
+  const alive = () => my === gen && S === s && open;
   for (;;) {
-    if (my !== gen || !open) { if (filling === my) filling = 0; return; }
-    const todo = monthsToFetch(S.state.months, Date.now()).filter(m => S.state.months[m] !== 'partial' || !retried.has(m));
+    if (!alive()) { if (filling === my) filling = 0; return; }
+    const todo = monthsToFetch(s.state.months, Date.now()).filter(m => s.state.months[m] !== 'partial' || !retried.has(m));
     if (!todo.length) break;
     const month = todo[0];
-    if (S.state.months[month] === 'partial') retried.add(month);
     let res = null;
     try {
-      const r = await fetch(`${ctx.apiBase}/local/fill?commune=${S.searched.code}&month=${month}`);
+      const r = await fetch(`${ctx.apiBase}/local/fill?commune=${s.searched.code}&month=${month}`);
       if (r.ok) res = await r.json();
     } catch { /* counted as partial */ }
-    if (my !== gen) return;
-    S.state.months[month] = res?.status === 'done' ? 'done' : 'partial';
+    if (my !== gen || S !== s) return;
+    s.state.months[month] = res?.status === 'done' ? 'done' : 'partial';
     retried.add(month);
-    if (res?.added?.length) {
-      const byId = new Map(S.state.articles.map(a => [a.id, a]));
-      for (const a of res.added) if (!byId.has(a.id)) byId.set(a.id, a);
-      S.state.articles = [...byId.values()];
-      const p = periodOf(S.view, Date.now());
-      const touches = res.added.some(a => { const t = Date.parse(a.date); return t >= p.prevFrom && t < p.to; });
+    const got = res?.articles || res?.added || [];   // /local/fill sends the whole month
+    if (got.length) {
+      const byId = new Map(s.state.articles.map(a => [a.id, a]));
+      let changed = false;
+      for (const a of got) if (!byId.has(a.id)) { byId.set(a.id, a); changed = true; }
+      s.state.articles = [...byId.values()];
+      const p = periodOf(s.view, Date.now());
+      const touches = changed && got.some(a => { const t = Date.parse(a.date); return t >= p.prevFrom && t < p.to; });
       if (touches) render(); else renderTimeline();
     } else renderTimeline();
   }
@@ -186,9 +193,8 @@ async function fillLoop(my) {
 
 // ── Rendering ───────────────────────────────────────────────────────────────
 function clearMarkers() {
-  for (const m of S?.markers || []) m.remove();
-  for (const m of S?.cards || []) m.remove();
-  if (S) { S.markers = []; S.cards = []; }
+  for (const m of MARKERS) m.remove();
+  MARKERS = [];
 }
 function render() {
   if (!S) return;
@@ -200,16 +206,16 @@ function render() {
   const groups = new Map();
   for (const a of arts) {
     if (!a.place?.ll) continue;
-    if (PRECISE.has(a.place.level)) { S.markers.push(pin(a)); continue; }
+    if (PRECISE.has(a.place.level)) { MARKERS.push(pin(a)); continue; }
     const k = a.place.ll.join(',');
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(a);
   }
-  for (const list of groups.values()) S.markers.push(halo(list));
+  for (const list of groups.values()) MARKERS.push(halo(list));
   const stats = communeStats(S.state.articles, S.state.communes, period);
   const shownCards = phone() ? stats.filter(s => s.code === S.searched.code)
     : [stats.find(s => s.code === S.searched.code), ...stats.filter(s => s.code !== S.searched.code && s.inc + s.pro > 0).slice(0, 5)].filter(Boolean);
-  for (const s of shownCards) S.cards.push(card(s));
+  for (const s of shownCards) MARKERS.push(card(s));
   renderPanel(arts);
   renderTimeline();
   const b = $('#lcBanner');
