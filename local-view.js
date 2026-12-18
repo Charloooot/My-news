@@ -1,7 +1,7 @@
 // LOCAL tab: search a French commune → 3D holographic view of its territory,
 // incidents (red) and projects (green) of the last 30 days, 12-month archives.
 // Loaded on demand by index.html (dynamic import) the first time the tab opens.
-import { holoMapStyle, periodOf, inPeriod, communeStats, timelineBuckets, monthsToFetch } from './local-core.js';
+import { holoMapStyle, periodOf, inPeriod, communeStats, timelineBuckets, monthsToFetch, extractStreet, pickBanResult } from './local-core.js';
 
 const GEO = 'https://geo.api.gouv.fr';
 const MONTHS_LONG = ['JANVIER', 'FÉVRIER', 'MARS', 'AVRIL', 'MAI', 'JUIN', 'JUILLET', 'AOÛT', 'SEPTEMBRE', 'OCTOBRE', 'NOVEMBRE', 'DÉCEMBRE'];
@@ -249,11 +249,41 @@ function card(s) {
   el.addEventListener('click', (e) => { e.stopPropagation(); S.sel = s.code; render(); });
   return new ml.Marker({ element: el, anchor: 'bottom', offset: [0, -14] }).setLngLat(c.centre).addTo(map);
 }
-function focus(a) {
+// Clicking an article takes the camera to where it happened. When only the
+// commune is known, the article is read (the site's /extract reader), the
+// street it names is found with the Base Adresse Nationale, and the pin moves
+// there. Never a guess: no street in the text → the commune, and we say so.
+const flyTo = (a) => map.flyTo({ center: a.place.ll, zoom: PRECISE.has(a.place.level) ? 17.4 : 14.5, pitch: 68, bearing: map.getBearing(), duration: 2200 });
+async function focus(a) {
   S.sel = a.commune;
-  renderPanel(inPeriod(S.state.articles, periodOf(S.view, Date.now())), a.id);
-  const precise = PRECISE.has(a.place.level);
-  map.flyTo({ center: a.place.ll, zoom: precise ? 17.4 : 14.5, pitch: 68, bearing: map.getBearing(), duration: 2200 });
+  const s = S;
+  renderPanel(inPeriod(s.state.articles, periodOf(s.view, Date.now())), a.id);
+  if (PRECISE.has(a.place.level) || a.locateTried) { flyTo(a); if (!PRECISE.has(a.place.level)) note(a, a.locateNote); return; }
+  flyTo(a);
+  note(a, 'Recherche du lieu exact dans l’article…');
+  a.locateTried = true;
+  a.locateNote = await locate(a);
+  if (S !== s) return;                       // another search started meanwhile
+  if (PRECISE.has(a.place.level)) { render(); renderPanel(inPeriod(s.state.articles, periodOf(s.view, Date.now())), a.id); flyTo(a); }
+  else note(a, a.locateNote);
+}
+async function locate(a) {
+  if (/news\.google\./.test(a.url)) return 'Lieu exact inconnu : cet article ne peut pas être lu (lien Google News). Centre de la commune.';
+  try {
+    const r = await fetch(`${ctx.apiBase}/extract?url=${encodeURIComponent(a.url)}`);
+    const text = r.ok ? await r.text() : '';
+    const street = extractStreet(`${a.title}\n${text.slice(0, 6000)}`);
+    if (!street) return 'L’article ne cite ni rue ni adresse : centre de la commune.';
+    const j = await (await fetch(`https://api-adresse.data.gouv.fr/search/?q=${encodeURIComponent(street)}&citycode=${a.commune}&limit=1`)).json();
+    const hit = pickBanResult(j);
+    if (!hit) return `« ${street} » introuvable dans cette commune : centre de la commune.`;
+    a.place = hit;
+    return null;
+  } catch { return 'Lecture de l’article impossible pour le moment : centre de la commune.'; }
+}
+function note(a, text) {
+  const el = ctx.root.querySelector(`.lc-it[data-id="${CSS.escape(a.id)}"] .lc-note`);
+  if (el) { el.textContent = text || ''; el.hidden = !text; }
 }
 const ago = (d) => {
   const days = Math.floor((Date.now() - Date.parse(d + 'T12:00:00Z')) / 864e5);
@@ -269,7 +299,8 @@ function renderPanel(arts, focusId) {
     <h3>${inc} incident${inc > 1 ? 's' : ''} · ${list.length - inc} projet${list.length - inc > 1 ? 's' : ''}</h3>
     ${list.map(a => `<div class="lc-it ${a.kind}${a.id === focusId ? ' on' : ''}" data-id="${esc(a.id)}">
         <span class="lc-tag ${a.kind}">${a.kind === 'inc' ? 'INCIDENT' : 'PROJET'}</span>${esc(a.title)}
-        <small>${esc(a.srcName || a.src)} · ${ago(a.date)}${PRECISE.has(a.place?.level) ? ` · ${esc(a.place.label)}` : ''} · <a href="${esc(a.url)}" target="_blank" rel="noopener">lire ↗</a></small></div>`).join('')
+        <small>${esc(a.srcName || a.src)} · ${ago(a.date)}${PRECISE.has(a.place?.level) ? ` · ${esc(a.place.label)}` : ''} · <a href="${esc(a.url)}" target="_blank" rel="noopener">lire ↗</a></small>
+        <small class="lc-note" hidden></small></div>`).join('')
       || `<div class="lc-k lc-emptymsg">Aucun incident ni projet ${S.view.mode === 'recent' ? 'sur les 30 derniers jours' : 'sur ce mois'}.</div>`}`);
   $('#lcPanel').querySelectorAll('.lc-it').forEach(el => el.addEventListener('click', (e) => {
     if (e.target.closest('a')) return;
@@ -336,6 +367,7 @@ function injectCss() {
   #localStage .lc-tag { font-size: 8.5px; letter-spacing: 0.18em; padding: 1px 5px; border: 1px solid; margin-right: 6px; }
   #localStage .lc-tag.inc { color: var(--red); } #localStage .lc-tag.pro { color: var(--green); }
   #localStage .lc-emptymsg { margin-top: 12px; line-height: 1.6; letter-spacing: 0.1em; }
+  #localStage .lc-it .lc-note { color: var(--cyan); font-style: italic; }
   #localStage .lc-tl { position: absolute; left: 14px; right: 14px; bottom: 12px; height: 66px; z-index: 3; display: flex; gap: 12px; align-items: flex-end; border-top: 1px solid var(--line); padding-top: 6px; background: linear-gradient(transparent, rgba(2,6,14,0.75)); }
   #localStage .lc-tl-side { display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; white-space: nowrap; }
   #localStage .lc-bars { flex: 1; display: flex; gap: 4px; align-items: flex-end; height: 100%; } #localStage .lc-bars.days { gap: 2px; }

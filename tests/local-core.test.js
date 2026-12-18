@@ -67,3 +67,16 @@ test('the world map adds borders and place names, LOCAL stays clean', () => {
   const local = holoMapStyle();
   assert.ok(!local.layers.some(l => l.type === 'symbol' || l.id === 'boundary'));
 });
+
+import { pickBanResult, extractStreet as coreStreet } from '../local-core.js';
+test('the page picks only a confident street or address from the BAN', () => {
+  const f = (type, score) => ({ features: [{ geometry: { type: 'Point', coordinates: [1.49032, 43.613597] }, properties: { label: 'Avenue des Arènes 31130 Balma', score, type } }] });
+  assert.deepEqual(pickBanResult(f('street', 0.96)), { level: 'street', label: 'Avenue des Arènes 31130 Balma', ll: [1.49032, 43.613597] });
+  assert.equal(pickBanResult(f('housenumber', 0.9)).level, 'address');
+  assert.equal(pickBanResult(f('municipality', 0.99)), null);
+  assert.equal(pickBanResult(f('street', 0.4)), null);
+  assert.equal(pickBanResult({ features: [] }), null);
+});
+test('street extraction is shared with the page', () => {
+  assert.equal(coreStreet('Incendie au 10 rue de Metz cette nuit'), '10 rue de Metz');
+});

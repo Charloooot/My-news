@@ -3,6 +3,32 @@
 
 const DAY = 864e5;
 
+// ── Streets named in a text (shared by the Worker and the page) ─────────────
+const STREET_TYPES = ['rue', 'avenue', 'av.', 'boulevard', 'bd', 'place', 'allées', 'allée', 'allee', 'chemin', 'route',
+  'impasse', 'quai', 'cours', 'esplanade', 'rond-point', 'square'];
+const typeAlt = STREET_TYPES.map(w => `[${w[0].toUpperCase()}${w[0]}]${w.slice(1).replace('.', '\\.')}`).join('|');
+const LINK = "(?:de la |de l['’]|des |du |de |d['’]|la |le |les |et )";
+const NAME = "\\p{Lu}[\\p{L}'’-]*";
+// Spaces only ([ \t]), never a line break: text read from an article must not
+// glue a street to the next line.
+const STREET_RE = new RegExp(`(?:\\b(\\d{1,4}(?:[ \\t]?(?:bis|ter))?),?[ \\t]+)?\\b(${typeAlt})[ \\t]+(${LINK}?${NAME}(?:[ \\t]+${LINK}?${NAME}){0,3})`, 'u');
+
+export function extractStreet(text) {
+  const m = String(text || '').match(STREET_RE);
+  if (!m) return null;
+  return [m[1], m[2], m[3]].filter(Boolean).join(' ').trim();
+}
+
+// Best Base Adresse Nationale answer, kept only if it is a confident street or
+// address (a municipality-level hit would look precise without being so).
+export function pickBanResult(json) {
+  const f = json?.features?.[0];
+  const p = f?.properties;
+  if (!p || !(p.score >= 0.6) || (p.type !== 'street' && p.type !== 'housenumber')) return null;
+  return { level: p.type === 'housenumber' ? 'address' : 'street', label: p.label, ll: f.geometry.coordinates };
+}
+
+
 // ── Holographic map style (MapLibre, OpenFreeMap vector tiles) ──────────────
 // Dark ink ground, cyan neon roads dimmed when zoomed out, blue-night water,
 // translucent cyan building volumes with a glowing footprint from zoom 13.
