@@ -86,3 +86,21 @@ test('a stored month with titles still waiting for the AI gets them classified o
   await worker.fetch(new Request('https://x/local/fill?commune=29083&month=2026-06'), env, { waitUntil() {} });
   assert.equal(puts, 1);
 });
+
+test('titles filed by an older AI classification are filed again once', async () => {
+  const store = new Map();
+  let puts = 0;
+  const env = {
+    NEWS: { get: async (k) => store.has(k) ? JSON.parse(store.get(k)) : null, put: async (k, v) => { puts++; store.set(k, v); } },
+    AI: { run: async () => ({ response: '1: autre' }) },
+  };
+  globalThis.fetch = async (u) => new Response(String(u).includes('geo.api') ? JSON.stringify(COMMUNE) : '<rss><channel></channel></rss>');
+  store.set('local:29083', JSON.stringify({ id: '29083', name: 'Île-de-Sein', epci: null, communes: [{ code: '29083', nom: 'Île-de-Sein', centre: [-4.85, 48.04], population: 250 }], quartiers: [{ name: 'Le Port', ll: [-4.85, 48.04], commune: '29083' }], quartiersAt: new Date().toISOString() }));
+  store.set('local:29083:2026-06', JSON.stringify({ status: 'done', filledAt: '2026-07-02T00:00:00Z', updated: null, articles: [
+    { id: 'o1', title: 'Octobre Rose récolte 2 300 €', date: '2026-06-10', kind: 'inc', sub: 'INCIDENT', commune: '29083', place: { level: 'commune', label: 'Île-de-Sein', ll: [-4.85, 48.04] } },
+    { id: 'k1', title: 'Incendie au port', date: '2026-06-11', kind: 'inc', sub: 'INCENDIE', commune: '29083', place: { level: 'commune', label: 'Île-de-Sein', ll: [-4.85, 48.04] } },
+  ] }));
+  const r = await (await worker.fetch(new Request('https://x/local/fill?commune=29083&month=2026-06'), env, { waitUntil() {} })).json();
+  assert.deepEqual(r.articles.map(a => a.title), ['Incendie au port']);   // the keyword-filed one stays, the AI one is re-filed as « autre »
+  assert.equal(puts, 1);
+});

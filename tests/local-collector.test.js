@@ -322,3 +322,9 @@ test('a rate-limited Google is not hammered for the rest of the month', async ()
   assert.equal(r.status, 'partial');
   assert.ok(google <= 3, `google=${google}`);
 });
+
+test('French headlines go to Mistral first (Granite misfiled them on real data)', async () => {
+  const tried = [];
+  await classifyPending({ AI: { run: async (m) => { tried.push(m); return { response: '1: autre' }; } } }, [{ title: 'x', kind: null }], { left: 40 });
+  assert.equal(tried[0], '@cf/mistralai/mistral-small-3.1-24b-instruct');
+});

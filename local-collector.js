@@ -462,18 +462,31 @@ export async function refreshRecent(env, state, budget, readText, focus = null, 
 // Cheapest first; the next one takes over when a model is retired (Cloudflare
 // retired llama-3.1-8b on 2026-05-30) or answers in an unusable form.
 // Mistral Small is the model the headline translation already relies on.
-const AI_MODELS = ['@cf/ibm-granite/granite-4.0-h-micro', '@cf/mistralai/mistral-small-3.1-24b-instruct'];
+// Mistral first: on real headlines Granite filed rugby, charity runs and jazz
+// concerts as incidents. Granite stays as the fallback when Mistral fails.
+const AI_MODELS = ['@cf/mistralai/mistral-small-3.1-24b-instruct', '@cf/ibm-granite/granite-4.0-h-micro'];
 const AI_BATCH = 20;
-const AI_SYSTEM = `Tu classes des titres d'actualité locale française.
-Pour chaque titre numéroté, réponds une ligne "numéro: catégorie" avec catégorie parmi :
-incident (incendie, accident, agression, vol, interpellation, décès, pollution, inondation…),
-projet (entreprise qui s'installe ou ferme, emplois, chantier, urbanisme, équipement public, commerce qui ouvre),
-autre (tout le reste : sport, culture, fêtes, vie associative, politique, faits divers sans incident).
+// Bump when the prompt or the model order changes: titles the AI filed under
+// an older revision are filed again (keyword-filed ones are left alone).
+export const AI_REV = 2;
+export const needsAi = (a) => a.kind === null || (a.aiRev !== AI_REV && (a.sub === 'INCIDENT' || a.sub === 'PROJET' || (a.kind === 'noise' && a.aiRev)));
+const AI_SYSTEM = `Tu classes des titres d'actualité locale française pour une carte des incidents et des projets d'une commune.
+Pour chaque titre numéroté, réponds une seule ligne "numéro: catégorie", catégorie parmi :
+incident = un événement négatif qui s'est produit à un endroit : incendie, accident, agression, vol, cambriolage, interpellation, décès, noyade, pollution, inondation, effondrement, fermeture d'urgence pour danger.
+projet = un changement durable pour la commune : entreprise qui s'installe, s'agrandit ou ferme, emplois créés ou supprimés, chantier, construction, urbanisme, nouvel équipement public, commerce qui ouvre ou ferme.
+autre = tout le reste, en cas de doute : sport, résultats, culture, concerts, fêtes, collectes et dons, vie associative, portraits, politique, tribunes, procès sans lieu précis, météo.
+Exemples :
+"Incendie dans un garage avenue Gambetta" → incident
+"Une nouvelle usine va créer 200 emplois" → projet
+"Le club de rugby remporte son match" → autre
+"Octobre Rose récolte 2 300 €" → autre
+"Malgré la pluie, 750 participants à la course" → autre
+"Portrait d'un luthier passionné" → autre
 Aucune autre phrase.`;
 const aiText = (r) => String(r?.response ?? r?.choices?.[0]?.message?.content ?? r?.output_text ?? '');
 export async function classifyPending(env, articles, budget) {
   if (!env.AI) return;
-  const pending = articles.filter(a => a.kind === null);
+  const pending = articles.filter(needsAi);
   let m = 0;   // index of the model that works, kept for the following batches
   for (let i = 0; i < pending.length && budget.left > 0 && m < AI_MODELS.length; i += AI_BATCH) {
     const batch = pending.slice(i, i + AI_BATCH);
@@ -493,7 +506,8 @@ export async function classifyPending(env, articles, budget) {
         if (!art) continue;
         const k = a[2].toLowerCase();
         art.kind = k === 'incident' ? 'inc' : k === 'projet' ? 'pro' : 'noise';
-        art.sub = art.sub || (art.kind === 'inc' ? 'INCIDENT' : art.kind === 'pro' ? 'PROJET' : null);
+        art.sub = art.kind === 'inc' ? 'INCIDENT' : art.kind === 'pro' ? 'PROJET' : null;
+        art.aiRev = AI_REV;
       }
       break;
     }

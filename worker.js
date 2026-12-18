@@ -65,7 +65,7 @@ import { collectPolls } from './polls-collector.js';
 import { collectFiches } from './fiches-collector.js';
 import { collectActivity } from './activity-collector.js';
 import { collectConflicts } from './conflicts-collector.js';
-import { loadTerritory, collectMonth, refreshRecent, classifyPending, fetchQuartiers, mergeArticles } from './local-collector.js';
+import { loadTerritory, collectMonth, refreshRecent, classifyPending, fetchQuartiers, mergeArticles, needsAi } from './local-collector.js';
 import { caltransDistrict, nzCameras, spainCameras, icelandCameras, npsWebcams, bcCameras } from './cams.js';
 
 const CORS = {
@@ -404,10 +404,10 @@ const lastTwelve = (now) => Array.from({ length: 12 }, (_, i) => shiftMonth(mont
 const monthEnded = (m, now) => Date.parse(shiftMonth(m, 1) + '-01T00:00:00Z') <= now;
 
 async function reclassify(env, articles, budget) {
-  const pending = (articles || []).filter(a => a.kind === null);
+  const pending = (articles || []).filter(needsAi);
   if (!pending.length || !env.AI) return false;
   await classifyPending(env, pending, budget);
-  return pending.some(a => a.kind !== null);
+  return pending.some(a => !needsAi(a));
 }
 async function kvGet(env, key) {
   if (!env.NEWS) return null;
@@ -453,9 +453,9 @@ async function handleLocal(reqUrl, env) {
   const cur = months[keys[0]];
   if (!cur.updated || now - Date.parse(cur.updated) > LOCAL_STALE_MS) {
     const recent = await refreshRecent(env, meta, budget, extractArticleText, insee);
-    const waiting = keys.filter(m => months[m].articles.some(a => a.kind === null));
-    await classifyPending(env, [...recent, ...waiting.flatMap(m => months[m].articles.filter(a => a.kind === null))], budget);
-    const touched = new Set([keys[0], ...waiting.filter(m => months[m].articles.some(a => a.kind !== null))]);
+    const waiting = keys.filter(m => months[m].articles.some(needsAi));
+    await classifyPending(env, [...recent, ...waiting.flatMap(m => months[m].articles.filter(needsAi))], budget);
+    const touched = new Set([keys[0], ...waiting]);
     for (const m of keys) {
       const add = recent.filter(a => a.date.startsWith(m));
       if (!add.length) continue;
