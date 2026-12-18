@@ -557,6 +557,15 @@
   body.country-focus .country-back { display: flex; }
   body.desk-mode .country-back, body.cam-mode .country-back, body.line-mode .country-back, body.inspecting-conflict .country-back { display: none; }
   .feed-back { color: var(--cyan); margin-right: 8px; padding: 0 4px; font-size: 13px; line-height: 1; }
+  .feed-refresh { margin-left: 10px; padding: 2px 7px; border: 1px solid var(--line2); color: var(--cyan); background: rgba(0,240,255,0.06);
+    font: inherit; font-size: 9px; letter-spacing: 0.14em; cursor: pointer; vertical-align: middle; }
+  .feed-refresh:hover { background: rgba(0,240,255,0.14); }
+  .feed-refresh:disabled { opacity: 0.6; cursor: wait; }
+  .feed-refresh.spin { animation: feedSpin 1s ease-in-out infinite; }
+  @keyframes feedSpin { 50% { color: var(--paper); border-color: var(--cyan); } }
+  .feed-age { margin-left: 8px; font-size: 9px; letter-spacing: 0.08em; color: var(--dim); font-weight: normal; text-transform: none; white-space: nowrap; }
+  .feed-refresh { white-space: nowrap; }
+  #rightSub { white-space: nowrap; }
   .feed-back:hover { color: var(--paper); }
   @media (max-width: 900px), (pointer: coarse) and (max-height: 500px) { .country-back { top: auto; bottom: 110px; } .country-back .k { display: none; } }
   .inspect-banner .back {
@@ -895,6 +904,13 @@
   /* ============== CAMERAS ============== */
   .cam-stage { position: fixed; inset: var(--top-h, 64px) 0 0 0; z-index: 6; display: none; background: #0c0c0c; }
   .cam-stage.on { display: block; }
+  /* LOCAL tab: full-screen 3D view of a commune's territory (local-view.js, loaded on demand) */
+  .local-stage { position: fixed; inset: var(--top-h, 64px) 0 0 0; z-index: 6; display: none; background: #02060e; overflow: hidden; }
+  .local-stage.on { display: block; }
+  body.local-mode .left-rail, body.local-mode .right-rail, body.local-mode .legend, body.local-mode .hint, body.local-mode .readout,
+  body.local-mode #app, body.local-mode #mapCanvas, body.local-mode .overlay, body.local-mode #mapLeaflet, body.local-mode .view-toggle,
+  body.local-mode .rail-toggle { display: none !important; }
+  @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) { .local-stage { inset: calc(var(--top-h, 120px) + 2px) 0 0 0; } }
   body.cam-mode .left-rail, body.cam-mode .right-rail, body.cam-mode .legend, body.cam-mode .hint, body.cam-mode .readout,
   body.cam-mode #app, body.cam-mode #mapCanvas, body.cam-mode .overlay, body.cam-mode #mapLeaflet, body.cam-mode .view-toggle,
   body.cam-mode .rail-toggle { display: none !important; }
@@ -1964,6 +1980,7 @@
       <button class="tab" data-tab="cams"><span class="num">08</span>CAMERAS</button>
       <button class="tab" data-tab="orbit"><span class="num">09</span>ORBIT</button>
       <button class="tab" data-tab="defcon"><span class="num">10</span>DEFCON</button>
+      <button class="tab" data-tab="local"><span class="num">11</span>LOCAL</button>
     </nav>
     <div class="topbar-right">
       <div class="defcon-pill lvl-5" id="defconPill">
@@ -2072,6 +2089,7 @@
   </div>
 
   <!-- ============ CAMERAS STAGE (2D vector map) ============ -->
+  <div class="local-stage" id="localStage"></div>
   <div class="cam-stage" id="camStage">
     <div id="camMap"></div>
     <aside class="cam-side" id="camSide"></aside>
@@ -7392,6 +7410,7 @@ PELICAN-9
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { feature as topoFeature } from 'topojson-client';
     import * as satellite from 'satellite.js';
+    import { holoMapStyle } from './local-core.js';   // holographic MapLibre style, shared with LOCAL
 
     // ════════════════════════════════════════════════════════════════
     //  CONFIG
@@ -11300,6 +11319,7 @@ PELICAN-9
 
     function useCachedNews(obj, label, level) {
       state.newsSourceLabel = obj.label || 'GDELT';
+      state.newsGenerated = obj.generated || null;
       const retagged = obj.articles.map(a => tagArticle(a));
       const ageMin = Math.round((Date.now() - obj.time) / 60000);
       const ageStr = ageMin < 60 ? `${ageMin}m` : `${(ageMin/60).toFixed(1)}h`;
@@ -11343,7 +11363,8 @@ PELICAN-9
           const all = (j.articles || []).filter(a => a && a.title && a.url).map(a => tagArticle(a));
           if (!all.length) throw new Error('empty feed');
           state.newsSourceLabel = 'MULTI-SOURCE';
-          try { localStorage.setItem(NEWS_CACHE_KEY, JSON.stringify({ time: Date.now(), articles: all, label: 'MULTI-SOURCE' })); } catch {}
+          state.newsGenerated = Date.parse(j.generated) || null;   // when the Worker's cron last collected
+          try { localStorage.setItem(NEWS_CACHE_KEY, JSON.stringify({ time: Date.now(), articles: all, label: 'MULTI-SOURCE', generated: state.newsGenerated })); } catch {}
           const out = ingestArticles(all, false);
           const okSrc = Object.values(j.sources || {}).filter(x => x.ok).length;
           setStatus(`live · ${out.stories} stories · ${okSrc} sources`, null, 'news');
@@ -12598,9 +12619,24 @@ PELICAN-9
         </div>`;
     }
 
+    // Visible refresh for the WIRE. The Worker collects every 15 min, so the age
+    // tells how fresh a reload can be; forceReloadNews keeps its 30 s guard.
+    function feedRefreshHtml() {
+      const min = state.newsGenerated ? Math.floor((Date.now() - state.newsGenerated) / 60000) : null;
+      const age = min == null ? '' : `<span class="feed-age" title="Dernière collecte du serveur (toutes les 15 min)">il y a ${min < 1 ? '< 1' : min} min</span>`;
+      return `<button class="feed-refresh" id="feedRefresh" title="Actualiser le fil" aria-label="Actualiser le fil">⟳ ACTUALISER</button>${age}`;
+    }
+    async function onFeedRefresh(e) {
+      const b = e.currentTarget;
+      b.disabled = true; b.classList.add('spin');
+      try { await forceReloadNews(); }
+      finally { if (b.isConnected) { b.disabled = false; b.classList.remove('spin'); } }
+    }
+
     function renderFeedWire(filterCountry) {
-      rightTitle.innerHTML = filterCountry ? `<button class="feed-back" id="feedBack" title="Retour à la vue monde" aria-label="Retour à la vue monde">←</button>${escapeHtml(filterCountry)} <b>// FEED</b>` : 'THE WIRE <b>// LIVE</b>';
+      rightTitle.innerHTML = filterCountry ? `<button class="feed-back" id="feedBack" title="Retour à la vue monde" aria-label="Retour à la vue monde">←</button>${escapeHtml(filterCountry)} <b>// FEED</b>` : `THE WIRE <b>// LIVE</b>${feedRefreshHtml()}`;
       document.getElementById('feedBack')?.addEventListener('click', () => exitCountryFocus(true));
+      document.getElementById('feedRefresh')?.addEventListener('click', onFeedRefresh);
       rightSub.textContent = `${state.newsSourceLabel || 'GDELT'} · 24h`;
 
       let items;
@@ -13543,6 +13579,18 @@ PELICAN-9
       const target = latLonToVec3(50, 10, 3.5);
       tweenCamera(target, 0.9);
     }
+    // LOCAL tab code (and MapLibre) loads only when the tab is first opened.
+    let localView = null;
+    async function openLocalTab() {
+      try {
+        localView ??= await import('./local-view.js');
+        if (state.tab === 'local') localView.openLocal(document.getElementById('localStage'), { apiBase: API_PROXY, loadMapLibre });
+      } catch (err) {
+        console.warn('local view', err);
+        document.getElementById('localStage').innerHTML = '<div style="padding:40px;color:var(--dim)">Mode local indisponible pour le moment.</div>';
+      }
+    }
+
     function setTab(name) {
       const tabChanged = state.tab !== name;
       state.tab = name;
@@ -13589,6 +13637,10 @@ PELICAN-9
       document.getElementById('camStage').classList.toggle('on', name === 'cams');
       if (name === 'cams') enterCams();
       else { stopCamTimers(); closeCamWall(); }
+      document.body.classList.toggle('local-mode', name === 'local');
+      document.getElementById('localStage').classList.toggle('on', name === 'local');
+      if (name === 'local') openLocalTab();
+      else localView?.closeLocal();
       if (name === 'markets' && !marketsEntries.length) buildMarketsLayer();
       if (name === 'outbreaks' && !outbreakMarkers.length) buildOutbreaksLayer();
 
@@ -16053,7 +16105,7 @@ PELICAN-9
         await loadScriptOnce('https://cdn.jsdelivr.net/npm/@maplibre/maplibre-gl-leaflet@0.1.3/leaflet-maplibre-gl.js');
         if (!L.maplibreGL) throw new Error('bridge missing');
         const vector = L.maplibreGL({
-          style: 'https://tiles.openfreemap.org/styles/dark',
+          style: holoMapStyle(),
           attribution: '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
         });
         vector.addTo(leafletMap);

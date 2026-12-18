@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { holoMapStyle, periodOf, inPeriod, trend, communeStats, timelineBuckets, monthsToFetch } from '../local-core.js';
+
+const now = Date.UTC(2026, 11, 18);
+
+test('style has the prototype layers', () => {
+  assert.deepEqual(holoMapStyle().layers.map(l => l.id), ['bg', 'park', 'water', 'water-edge', 'roads-glow', 'roads', 'bld-foot', 'bld']);
+  assert.ok(!holoMapStyle({ buildings: false }).layers.some(l => l.id.startsWith('bld')));
+  assert.equal(holoMapStyle().sources.omt.url, 'https://tiles.openfreemap.org/planet');
+});
+
+test('recent period is 30 days, previous is the 30 before', () => {
+  const p = periodOf({ mode: 'recent' }, now);
+  assert.equal(p.to - p.from, 30 * 864e5);
+  assert.equal(p.prevTo, p.from);
+  assert.equal(p.prevTo - p.prevFrom, 30 * 864e5);
+  assert.equal(inPeriod([{ date: '2026-12-10' }, { date: '2026-10-01' }], p).length, 1);
+});
+
+test('month period covers the month, previous is the month before', () => {
+  const p = periodOf({ mode: 'month', month: '2026-03' }, now);
+  assert.equal(new Date(p.from).toISOString().slice(0, 10), '2026-03-01');
+  assert.equal(new Date(p.to).toISOString().slice(0, 10), '2026-04-01');
+  assert.equal(new Date(p.prevFrom).toISOString().slice(0, 10), '2026-02-01');
+});
+
+test('trend thresholds', () => {
+  assert.equal(trend(10, 8), '▲');
+  assert.equal(trend(3, 2), '=');
+  assert.equal(trend(1, 4), '▼');
+  assert.equal(trend(5, 5), '=');
+  assert.equal(trend(2, 0), '▲');
+});
+
+test('commune stats count the period and rank by activity', () => {
+  const communes = [{ code: 'A', nom: 'Alpha' }, { code: 'B', nom: 'Beta' }];
+  const arts = [
+    { commune: 'B', kind: 'inc', date: '2026-12-10' }, { commune: 'B', kind: 'pro', date: '2026-12-11' },
+    { commune: 'A', kind: 'inc', date: '2026-12-12' }, { commune: 'A', kind: 'inc', date: '2026-11-01' },
+  ];
+  const s = communeStats(arts, communes, periodOf({ mode: 'recent' }, now));
+  assert.equal(s[0].code, 'B');
+  assert.deepEqual([s[0].inc, s[0].pro], [1, 1]);
+  assert.deepEqual([s[1].inc, s[1].incTrend], [1, '=']);
+});
+
+test('months to fetch: newest three first, done ones skipped', () => {
+  assert.deepEqual(monthsToFetch({ '2026-11': 'done' }, now).slice(0, 2), ['2026-12', '2026-10']);
+  assert.equal(monthsToFetch({}, now).length, 12);
+  assert.equal(monthsToFetch({}, now)[11], '2026-01');
+});
+
+test('timeline sizes', () => {
+  assert.equal(timelineBuckets([], { mode: 'recent' }, now).length, 30);
+  const months = timelineBuckets([{ date: '2026-03-04', kind: 'inc' }], { mode: 'month', month: '2026-03' }, now);
+  assert.equal(months.length, 12);
+  assert.equal(months.at(-1).key, '2026-12');
+  assert.equal(months.find(b => b.key === '2026-03').inc, 1);
+});

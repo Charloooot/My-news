@@ -558,7 +558,7 @@ function unCdata(s) { return String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>
 function clean(s) { return decodeEntities(unCdata(s)).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(); }
 function stripHtml(s) { return String(s || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); }
 function clip(s, n) { return s.length > n ? s.slice(0, n - 1).replace(/\s+\S*$/, '') + '…' : s; }
-function decodeEntities(s) {
+export function decodeEntities(s) {
   return String(s || '')
     .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
     .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))

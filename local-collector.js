@@ -1,0 +1,447 @@
+/**
+ * LOCAL tab collector — runs inside the Cloudflare Worker (imported by worker.js).
+ *
+ * A search for a French commune resolves to a "territory": its intercommunality
+ * (EPCI), or the part of a very large EPCI within 10 km of the commune. Articles
+ * about the territory come from Google News RSS (a year of history, titles
+ * only) and Bing News RSS (recent weeks, direct publisher links), are sorted
+ * into incidents / projects, placed as precisely as their text allows, and
+ * stored in KV under `local:<territory id>`.
+ *
+ * Nothing here runs on a cron: everything starts from a search on the page.
+ */
+
+import { decodeEntities } from './news-collector.js';
+
+const GEO = 'https://geo.api.gouv.fr';
+const BIG_EPCI = 40;         // communes; above this, keep only the neighbourhood
+const NEAR_KM = 10;
+
+// ── Territory ───────────────────────────────────────────────────────────────
+function km([lon1, lat1], [lon2, lat2]) {
+  const r = Math.PI / 180;
+  const a = Math.sin((lat2 - lat1) * r / 2) ** 2 +
+    Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin((lon2 - lon1) * r / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(a));
+}
+
+// searched = { code, nom, codeEpci|null, centre:[lon,lat] }; communes = the EPCI's communes.
+export function selectTerritory(searched, communes) {
+  if (!searched.codeEpci || !communes.length) {
+    return { id: searched.code, communes: [{ code: searched.code, nom: searched.nom, centre: searched.centre, population: searched.population || 0 }] };
+  }
+  if (communes.length <= BIG_EPCI) return { id: searched.codeEpci, communes };
+  return {
+    id: `${searched.codeEpci}-${searched.code}`,
+    communes: communes.filter(c => c.code === searched.code || km(c.centre, searched.centre) <= NEAR_KM),
+  };
+}
+
+const toCommune = (c) => ({ code: c.code, nom: c.nom, centre: c.centre?.coordinates || null, population: c.population || 0 });
+
+async function geoJson(path) {
+  const r = await fetch(GEO + path, { headers: { Accept: 'application/json' } });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('geo.api http ' + r.status);
+  return r.json();
+}
+
+// INSEE code → { id, name, epci, searched, communes }
+export async function loadTerritory(insee) {
+  const c = await geoJson(`/communes/${insee}?fields=nom,code,codeEpci,centre,population`);
+  if (!c || !c.code) throw new Error('bad commune');
+  const searched = { ...toCommune(c), codeEpci: c.codeEpci || null };
+  let communes = [], name = c.nom;
+  if (searched.codeEpci) {
+    const [list, epci] = await Promise.all([
+      geoJson(`/epcis/${searched.codeEpci}/communes?fields=nom,code,centre,population`),
+      geoJson(`/epcis/${searched.codeEpci}?fields=nom`),
+    ]);
+    communes = (list || []).map(toCommune).filter(x => x.centre);
+    name = epci?.nom || name;
+  }
+  const t = selectTerritory(searched, communes);
+  if (t.communes.length < communes.length) name = `${c.nom} et alentours`;
+  return { id: t.id, name, epci: searched.codeEpci, searched: searched.code, communes: t.communes };
+}
+
+// ── RSS parsing ─────────────────────────────────────────────────────────────
+const items = (xml) => String(xml || '').match(/<item>[\s\S]*?<\/item>/g) || [];
+const field = (block, name) => {
+  const m = block.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i'));
+  return m ? decodeEntities(m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')).trim() : '';
+};
+const isoDay = (s) => { const d = new Date(s); return isNaN(d) ? null : d.toISOString().slice(0, 10); };
+export const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+
+// Google News: titles end with " - <source name>"; links are Google redirects.
+export function parseGoogleNewsRss(xml) {
+  const out = [];
+  for (const b of items(xml)) {
+    const srcName = field(b, 'source');
+    const srcUrl = (b.match(/<source[^>]*url="([^"]+)"/i) || [])[1] || '';
+    let title = field(b, 'title');
+    if (srcName && title.endsWith(' - ' + srcName)) title = title.slice(0, -(srcName.length + 3)).trim();
+    const date = isoDay(field(b, 'pubDate'));
+    const url = field(b, 'link');
+    if (!title || !url || !date) continue;
+    out.push({ title, url, src: hostOf(srcUrl) || srcName.toLowerCase(), srcName: srcName || hostOf(srcUrl), date, via: 'gnews' });
+  }
+  return out;
+}
+
+// Bing News: the publisher URL rides in the `url` parameter of an apiclick link.
+export function parseBingNewsRss(xml) {
+  const out = [];
+  for (const b of items(xml)) {
+    const link = field(b, 'link');
+    let url = link;
+    try { url = new URL(link).searchParams.get('url') || link; } catch { /* keep link */ }
+    if (!/^https?:\/\//.test(url) || hostOf(url).endsWith('bing.com')) continue;
+    const title = field(b, 'title');
+    const date = isoDay(field(b, 'pubDate'));
+    if (!title || !date) continue;
+    out.push({ title, url, src: hostOf(url), srcName: field(b, 'News:Source') || hostOf(url), date, desc: field(b, 'description'), via: 'bing' });
+  }
+  return out;
+}
+
+// ── Classification ──────────────────────────────────────────────────────────
+const norm = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').replace(/[’‘]/g, "'").toLowerCase();
+const words = (list) => new RegExp(`(?:^|[^a-z0-9])(?:${list})(?![a-z0-9])`);
+const NOISE = words([
+  'concerts?', 'festivals?', 'spectacles?', 'expositions?', 'matchs?', 'score', 'championnat', 'tournoi', 'coupe de france',
+  'football', 'foot', 'rugby', 'handball', 'basket', 'volley', 'athletisme', 'medailles?', 'interclubs', 'mma',
+  'federale \\d', 'horaires? de priere', "resultats? de l'election",
+  'resultats? des elections', 'annonces? immobilieres?', 'immobilier', 'location (?:appartement|maison|bien)', 'agenda', 'que faire',
+  'sortir', 'marche de noel', 'braderie', 'loto', 'vide-greniers?', 'horoscope', 'meteo',
+  'remerciements', 'avis de deces', 'obseques', 'necrologie', 'incroyable talent', 'the voice', 'star academy', 'koh-lanta',
+].join('|'));
+const INC = [
+  ['INCENDIE', 'incendies?|feux? de|flammes|brule|pompiers'],
+  ['ACCIDENT', 'accidents?|collision|percute|renverse|carambolage'],
+  ['AGRESSION', 'agressions?|agresse|rixes?|bagarre|poignarde|coups? de couteau|violences?'],
+  ['FUSILLADE', 'fusillade|coups? de feu|tirs? sur'],
+  ['CAMBRIOLAGE', "cambriolages?|cambriole|vols? (?:de|d'|a l'arrache|avec violence|a main armee)|volee?s?|braquages?|braque"],
+  ['INTERPELLATION', 'interpelle|interpellations?|garde a vue|arrestations?|interpelles'],
+  ['DÉCÈS', 'morts?|meurt|tue|deces|decede|blesses?|noyade|noye'],
+  ['POLLUTION', 'pollutions?|pollue'],
+  ['INONDATION', 'inondations?|inonde|crue'],
+  ['EFFONDREMENT', 'effondrement|effondre'],
+].map(([sub, re]) => [sub, words(re)]);
+const PRO = [
+  ['FERMETURE', 'fermetures?|ferme ses portes|plan social|liquidation|licenciements?|redressement judiciaire'],
+  ['EMPLOIS', 'emplois?|recrute|embauches?'],
+  ['IMPLANTATION', "s'installe|s'implante|implantation|s'agrandit|extension|demenage|nouveau siege"],
+  ['CHANTIER', 'chantiers?|travaux|construction|permis de construire|renovation'],
+  ['OUVERTURE', 'ouvertures?|ouvre|inaugurations?|inaugure|reprises? de'],
+  ['PROJET', "projets?|zac|zone d'activites?|amenagement|reamenagement|usines?|equipement|logements"],
+].map(([sub, re]) => [sub, words(re)]);
+
+export function classify(text) {
+  const t = norm(text).replace(/feu vert/g, ' ');
+  if (NOISE.test(t)) return { kind: 'noise', sub: null };
+  for (const [sub, re] of INC) if (re.test(t)) return { kind: 'inc', sub };
+  for (const [sub, re] of PRO) if (re.test(t)) {
+    const jobs = t.match(/(\d[\d\s]*)\s*emplois/);
+    return { kind: 'pro', sub: jobs ? `+${jobs[1].replace(/\s/g, '')} EMPLOIS` : sub };
+  }
+  return { kind: null, sub: null };
+}
+
+// ── Places in text ──────────────────────────────────────────────────────────
+const STREET_TYPES = ['rue', 'avenue', 'av.', 'boulevard', 'bd', 'place', 'allées', 'allée', 'allee', 'chemin', 'route',
+  'impasse', 'quai', 'cours', 'esplanade', 'rond-point', 'square'];
+const typeAlt = STREET_TYPES.map(w => `[${w[0].toUpperCase()}${w[0]}]${w.slice(1).replace('.', '\\.')}`).join('|');
+const LINK = "(?:de la |de l['’]|des |du |de |d['’]|la |le |les |et )";
+const NAME = "\\p{Lu}[\\p{L}'’-]*";
+const STREET_RE = new RegExp(`(?:\\b(\\d{1,4}(?:\\s?(?:bis|ter))?),?\\s+)?\\b(${typeAlt})\\s+(${LINK}?${NAME}(?:\\s+${LINK}?${NAME}){0,3})`, 'u');
+
+export function extractStreet(text) {
+  const m = String(text || '').match(STREET_RE);
+  if (!m) return null;
+  return [m[1], m[2], m[3]].filter(Boolean).join(' ').trim();
+}
+
+const NOT_A_PLACE = /^\s+(?:européenne|africaine|nationale|sacrée|des |de la |du )/;
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function findCommune(text, communes) {
+  const t = String(text || '').replace(/[’‘]/g, "'");
+  const byLength = [...communes].sort((a, b) => b.nom.length - a.nom.length);
+  for (const c of byLength) {
+    const re = new RegExp(`(?<![\\p{L}'])${esc(c.nom.replace(/[’‘]/g, "'"))}(?![\\p{L}])`, 'gu');
+    for (const m of t.matchAll(re)) {
+      if (!NOT_A_PLACE.test(t.slice(m.index + m[0].length))) return c.code;
+    }
+  }
+  return null;
+}
+
+// ── Merge ───────────────────────────────────────────────────────────────────
+export function articleId(title, src) {
+  const key = norm(title).replace(/[^a-z0-9]+/g, ' ').trim() + '|' + String(src || '').replace(/^www\./, '');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) { h ^= key.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(36);
+}
+const LEVEL = { address: 3, street: 2, quartier: 1, commune: 0 };
+const MAX_AGE_MS = 395 * 864e5;   // 13 months
+export function mergeArticles(stored, incoming, nowMs = Date.now()) {
+  const byId = new Map();
+  for (const a of [...(stored || []), ...(incoming || [])]) {
+    const prev = byId.get(a.id);
+    if (!prev) { byId.set(a.id, a); continue; }
+    const better = (LEVEL[a.place?.level] ?? -1) > (LEVEL[prev.place?.level] ?? -1);
+    byId.set(a.id, { ...prev, ...(prev.kind == null && a.kind != null ? { kind: a.kind, sub: a.sub } : {}),
+      ...(better ? { place: a.place } : {}), ...(prev.via === 'gnews' && a.via === 'bing' ? { url: a.url, via: 'bing' } : {}) });
+  }
+  const cutoff = nowMs - MAX_AGE_MS;
+  return [...byId.values()]
+    .filter(a => !a.date || Date.parse(a.date) >= cutoff)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
+// ── Fetching under the free plan's subrequest budget ────────────────────────
+// `budget = { left: 40 }` is shared by everything one request does; stopping
+// at 40 keeps a margin under the 50-subrequest limit.
+const UA = 'wrld-news/1.0 (+https://github.com/Charloooot/My-news)';   // Overpass refuses anonymous clients
+class OutOfBudget extends Error {}
+async function spend(budget, url, init = {}, timeoutMs = 15000) {
+  if (budget.left <= 0) throw new OutOfBudget('budget');
+  budget.left--;
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const r = await fetch(url, { ...init, headers: { 'User-Agent': UA, Accept: '*/*', ...(init.headers || {}) }, signal: ctl.signal });
+    if (!r.ok) throw new Error(`http ${r.status} ${hostOf(url)}`);
+    return r;
+  } finally { clearTimeout(t); }
+}
+const gnewsUrl = (q) => `https://news.google.com/rss/search?q=${encodeURIComponent(q)}&hl=fr&gl=FR&ceid=FR:fr`;
+const bingUrl = (q) => `https://www.bing.com/news/search?q=${encodeURIComponent(q)}&format=rss&setlang=fr&cc=FR`;
+
+// ── Queries ─────────────────────────────────────────────────────────────────
+const MAX_NAMES = 8, MAX_QUERY = 400, BIG_CITY = 100000;
+// Towns above this get their own query: in a batch, the bigger names take all
+// 100 slots and a town like Balma (17 700) vanishes. The searched commune
+// always gets its own query too — it is the one the user is looking at.
+const OWN_QUERY = 15000;
+const rangeSuffix = (range) => range ? `after:${range.after} before:${range.before}` : 'when:3d';
+
+// → [{ q, names }] ; names = the communes the query asks for
+function queryGroups(communes, range, focus = null) {
+  const suffix = ' ' + rangeSuffix(range);
+  const sorted = [...communes].sort((a, b) => (b.population || 0) - (a.population || 0));
+  const groups = [];
+  let cur = [];
+  const flush = () => { if (cur.length) groups.push(cur); cur = []; };
+  for (const c of sorted) {
+    if ((c.population || 0) > OWN_QUERY || c.code === focus) { groups.push([c]); continue; }
+    const next = [...cur, c];
+    const len = next.map(x => `"${x.nom}"`).join(' OR ').length + suffix.length;
+    if (next.length > MAX_NAMES || len > MAX_QUERY) { flush(); cur = [c]; } else cur = next;
+  }
+  flush();
+  return groups.map(g => ({ q: g.map(x => `"${x.nom}"`).join(' OR ') + suffix, names: g }));
+}
+export function buildQueries(communes, range, focus = null) {
+  return queryGroups(communes, range, focus).map(g => g.q);
+}
+
+// ── Placing articles ────────────────────────────────────────────────────────
+function quartierIn(text, quartiers) {
+  for (const qr of quartiers || []) {
+    const re = new RegExp(`(?<![\\p{L}])${esc(qr.name)}(?![\\p{L}])`, 'u');
+    if (re.test(text)) return qr;
+  }
+  return null;
+}
+// raw = { title, url, src, srcName, via, date, desc? }, text = what we know of it.
+// Returns an Article with a commune-or-quartier place, plus `street` to geocode.
+function toArticle(raw, text, state, fallbackCommune) {
+  const cls = classify(text);
+  if (cls.kind === 'noise') return null;
+  const code = findCommune(text, state.communes) || fallbackCommune;
+  if (!code) return null;
+  const commune = state.communes.find(c => c.code === code);
+  const qr = quartierIn(text, state.quartiers);
+  return {
+    id: articleId(raw.title, raw.src), title: raw.title, url: raw.url, src: raw.src, srcName: raw.srcName,
+    via: raw.via, date: raw.date, kind: cls.kind, sub: cls.sub, commune: code,
+    place: qr ? { level: 'quartier', label: qr.name, ll: qr.ll } : { level: 'commune', label: commune.nom, ll: commune.centre },
+    street: extractStreet(text),
+  };
+}
+
+// Batch geocoding with the Base Adresse Nationale, restricted to each commune.
+// rows = [{ q, citycode }] → Map(index → { ll, level })
+export async function geocode(rows, budget) {
+  const out = new Map();
+  if (!rows.length) return out;
+  const csv = 'q,citycode\n' + rows.map(r => `"${r.q.replace(/"/g, '""')}",${r.citycode}`).join('\n');
+  const form = new FormData();
+  form.append('data', new Blob([csv], { type: 'text/csv' }), 'rows.csv');
+  form.append('columns', 'q');
+  form.append('citycode', 'citycode');
+  const text = await (await spend(budget, 'https://api-adresse.data.gouv.fr/search/csv/', { method: 'POST', body: form }, 20000)).text();
+  const lines = text.trim().split('\n');
+  const head = parseCsvLine(lines[0]);
+  const col = (n) => head.indexOf(n);
+  lines.slice(1).forEach((line, i) => {
+    const f = parseCsvLine(line);
+    const score = +f[col('result_score')];
+    if (!(score >= 0.6)) return;
+    out.set(i, { ll: [+f[col('longitude')], +f[col('latitude')]], level: f[col('result_type')] === 'housenumber' ? 'address' : 'street', label: f[col('result_label')] });
+  });
+  return out;
+}
+function parseCsvLine(line) {
+  const out = []; let cur = '', q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) { if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch; }
+    else if (ch === '"') q = true; else if (ch === ',') { out.push(cur); cur = ''; } else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+async function placeStreets(articles, budget) {
+  const todo = articles.filter(a => a.street);
+  if (todo.length) {
+    try {
+      const hits = await geocode(todo.map(a => ({ q: a.street, citycode: a.commune })), budget);
+      todo.forEach((a, i) => { const h = hits.get(i); if (h) a.place = { level: h.level, label: h.label, ll: h.ll }; });
+    } catch (e) { if (!(e instanceof OutOfBudget)) console.warn('geocode', e.message); }
+  }
+  for (const a of articles) delete a.street;
+  return articles;
+}
+
+// ── One month of history ────────────────────────────────────────────────────
+const nextMonth = (m) => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`; };
+const midDay = (a, b) => new Date((Date.parse(a) + Date.parse(b)) / 2).toISOString().slice(0, 10);
+
+export async function collectMonth(env, state, month, budget, nowMs = Date.now(), focus = null) {
+  const range = { after: `${month}-01`, before: `${nextMonth(month)}-01` };
+  let complete = true;
+  const raws = [];
+  const run = async (names, r, depth) => {
+    const q = names.map(x => `"${x.nom}"`).join(' OR ') + ' ' + rangeSuffix(r);
+    let list;
+    try { list = parseGoogleNewsRss(await (await spend(budget, gnewsUrl(q))).text()); }
+    catch { complete = false; return; }
+    // A capped answer (100) is split in two: up to 4 slices for a big city,
+    // 2 for a town with its own query, none for a batch of small communes.
+    // Past that the 100 most relevant stay — within the 40-subrequest budget.
+    const maxDepth = names.length > 1 ? 0 : (names[0].population || 0) > BIG_CITY ? 2 : 1;
+    if (list.length >= 100 && depth < maxDepth) {
+      const mid = midDay(r.after, r.before);
+      if (mid > r.after && mid < r.before) {
+        await run(names, { after: r.after, before: mid }, depth + 1);
+        await run(names, { after: mid, before: r.before }, depth + 1);
+        return;
+      }
+    }
+    for (const it of list) raws.push({ it, single: names.length === 1 ? names[0].code : null });
+  };
+  await Promise.all(queryGroups(state.communes, range, focus).map(g => run(g.names, range, 0)));
+
+  const seen = new Set();
+  const added = [];
+  for (const { it, single } of raws) {
+    if (it.date < range.after || it.date >= range.before) continue;
+    const a = toArticle(it, it.title, state, single);
+    if (!a || seen.has(a.id)) continue;
+    seen.add(a.id); added.push(a);
+  }
+  await placeStreets(added, budget);
+  const ended = Date.parse(range.before) <= nowMs;
+  return { status: complete && ended ? 'done' : 'partial', added };
+}
+
+// ── Recent news (last days): Google + Bing, reading Bing articles ────────────
+export async function refreshRecent(env, state, budget, readText, focus = null) {
+  const raws = [];
+  const byPop = [...state.communes].sort((a, b) => (b.population || 0) - (a.population || 0));
+  const top = [...byPop.filter(c => c.code === focus), ...byPop.filter(c => c.code !== focus)].slice(0, 5);
+  await Promise.all([
+    ...queryGroups(state.communes, null, focus).map(async g => {
+      try {
+        for (const it of parseGoogleNewsRss(await (await spend(budget, gnewsUrl(g.q))).text()))
+          raws.push({ it, text: it.title, single: g.names.length === 1 ? g.names[0].code : null });
+      } catch { /* keep what we have */ }
+    }),
+    ...top.map(async c => {
+      try {
+        for (const it of parseBingNewsRss(await (await spend(budget, bingUrl(`"${c.nom}"`))).text()))
+          raws.push({ it, text: `${it.title}. ${it.desc || ''}`, single: null });   // Bing ignores quotes: the text must name a commune
+      } catch { /* keep what we have */ }
+    }),
+  ]);
+  const byId = new Map();
+  for (const { it, text, single } of raws) {
+    const a = toArticle(it, text, state, single);
+    if (a && (!byId.has(a.id) || a.via === 'bing')) byId.set(a.id, a);
+  }
+  const out = [...byId.values()];
+  // Read up to 8 Bing articles that name no street yet, to find one in the body.
+  const toRead = out.filter(a => a.via === 'bing' && !a.street && a.kind !== null)
+    .slice(0, Math.max(0, Math.min(8, Math.floor((budget.left - 2) / 2))));
+  budget.left -= toRead.length * 2;    // jina, then possibly the raw page
+  await Promise.all(toRead.map(async a => {
+    try { a.street = extractStreet(String(await readText(a.url) || '').slice(0, 4000)); }
+    catch { /* article stays at its commune */ }
+  }));
+  return placeStreets(out, budget);
+}
+
+// ── AI for titles the keywords can't decide ─────────────────────────────────
+const AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
+const AI_BATCH = 20;
+const AI_SYSTEM = `Tu classes des titres d'actualité locale française.
+Pour chaque titre numéroté, réponds une ligne "numéro: catégorie" avec catégorie parmi :
+incident (incendie, accident, agression, vol, interpellation, décès, pollution, inondation…),
+projet (entreprise qui s'installe ou ferme, emplois, chantier, urbanisme, équipement public, commerce qui ouvre),
+autre (tout le reste : sport, culture, fêtes, vie associative, politique, faits divers sans incident).
+Aucune autre phrase.`;
+export async function classifyPending(env, articles, budget) {
+  if (!env.AI) return;
+  const pending = articles.filter(a => a.kind === null);
+  for (let i = 0; i < pending.length && budget.left > 0; i += AI_BATCH) {
+    const batch = pending.slice(i, i + AI_BATCH);
+    budget.left--;
+    try {
+      const r = await env.AI.run(AI_MODEL, { messages: [
+        { role: 'system', content: AI_SYSTEM },
+        { role: 'user', content: batch.map((a, k) => `${k + 1}: ${a.title}`).join('\n') },
+      ], max_tokens: 400 });
+      for (const m of String(r?.response || '').matchAll(/(\d+)\s*[:.)-]\s*(incident|projet|autre)/gi)) {
+        const a = batch[+m[1] - 1];
+        if (!a) continue;
+        const k = m[2].toLowerCase();
+        a.kind = k === 'incident' ? 'inc' : k === 'projet' ? 'pro' : 'noise';
+        a.sub = a.sub || (a.kind === 'inc' ? 'INCIDENT' : a.kind === 'pro' ? 'PROJET' : null);
+      }
+    } catch (e) { console.warn('local ai', e.message); return; }   // quota or outage: leave them pending
+  }
+}
+
+// ── Quartiers (OpenStreetMap place nodes) ───────────────────────────────────
+export async function fetchQuartiers(communes, budget) {
+  const lons = communes.map(c => c.centre[0]), lats = communes.map(c => c.centre[1]);
+  const pad = 0.04;
+  const bbox = [Math.min(...lats) - pad, Math.min(...lons) - pad, Math.max(...lats) + pad, Math.max(...lons) + pad].map(x => x.toFixed(4)).join(',');
+  const q = `[out:json][timeout:20];node[place~"^(suburb|quarter|neighbourhood)$"][name](${bbox});out 400;`;
+  const communeNames = new Set(communes.map(c => c.nom));
+  for (const host of OVERPASS) {
+    try {
+      const j = await (await spend(budget, host, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 25000)).json();
+      return (j.elements || [])
+        .filter(e => e.tags?.name && e.tags.name.length >= 4 && !communeNames.has(e.tags.name))
+        .map(e => ({ name: e.tags.name, ll: [e.lon, e.lat] }));
+    } catch (e) { console.warn('quartiers', e.message); }
+  }
+  return [];
+}
+// The main Overpass instance is often overloaded (502/504): try a mirror next.
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];

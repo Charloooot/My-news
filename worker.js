@@ -65,6 +65,7 @@ import { collectPolls } from './polls-collector.js';
 import { collectFiches } from './fiches-collector.js';
 import { collectActivity } from './activity-collector.js';
 import { collectConflicts } from './conflicts-collector.js';
+import { loadTerritory, collectMonth, refreshRecent, classifyPending, fetchQuartiers, mergeArticles } from './local-collector.js';
 import { caltransDistrict, nzCameras, spainCameras, icelandCameras, npsWebcams, bcCameras } from './cams.js';
 
 const CORS = {
@@ -93,6 +94,8 @@ export default {
       if (url.pathname === '/caps')    return await handleCaps(url, ctx);
       if (url.pathname === '/gdelt')   return await handleGdelt(url);
       if (url.pathname === '/extract') return await handleExtract(url);
+      if (url.pathname === '/local')   return await handleLocal(url, env);
+      if (url.pathname === '/local/fill') return await handleLocalFill(url, env);
       if (url.pathname === '/tle')     return await handleTle(url, env, ctx);
       if (url.pathname === '/satcat')  return await handleSatcat(url);
       if (url.pathname === '/' || url.pathname === '/health')
@@ -360,24 +363,7 @@ async function handleExtract(reqUrl) {
   const hit = await cache.match(cacheKey);
   if (hit) return withCors(hit);
 
-  let body = '';
-  try {
-    const r = await fetch('https://r.jina.ai/' + target, { headers: { Accept: 'text/plain' } });
-    if (r.ok) {
-      const t = await r.text();
-      const i = t.indexOf('Markdown Content:');
-      body = (i >= 0 ? t.slice(i + 'Markdown Content:'.length) : t).trim();
-    }
-  } catch (_) { /* fall through to raw scrape */ }
-
-  if (body.length < 80) {
-    try {
-      const r = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 (wrld-news)' } });
-      const html = (await r.text()).slice(0, MAX_HTML);
-      body = scrapeParagraphs(html);
-    } catch (_) { /* leave body empty */ }
-  }
-
+  const body = await extractArticleText(target);
   if (body.length < 80) return json({ error: 'extraction failed' }, 422);
 
   const resp = new Response(body, {
@@ -389,6 +375,91 @@ async function handleExtract(reqUrl) {
   });
   await cache.put(cacheKey, resp.clone());
   return resp;
+}
+
+// ── /local and /local/fill ──────────────────────────────────────────────────
+// LOCAL tab: articles about a French commune's territory (local-collector.js).
+// Only INSEE codes and YYYY-MM months are accepted, so the endpoints can't be
+// turned into an open proxy. Never edge-cached: the state changes as it fills.
+const INSEE_RE = /^\d[\dAB]\d{3}$/;
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const noStore = (data, status = 200) => {
+  const r = json(data, status);
+  r.headers.set('Cache-Control', 'no-store');
+  return r;
+};
+const LOCAL_STALE_MS = 3 * 3600e3;
+const shown = (articles) => articles.filter(a => a.kind === 'inc' || a.kind === 'pro');
+async function localState(insee, env, budget) {
+  const t = await loadTerritory(insee);   // 3 geo.api calls
+  budget.left -= 3;
+  const stored = env.NEWS ? await env.NEWS.get('local:' + t.id, 'json') : null;
+  const state = stored || { ...t, quartiers: [], months: {}, updated: null, articles: [] };
+  // Quartiers come from Overpass, which is often busy: retry at most once a day.
+  if (!state.quartiers.length && Date.now() - Date.parse(state.quartiersAt || 0) > 864e5) {
+    state.quartiers = await fetchQuartiers(state.communes, budget);
+    state.quartiersAt = new Date().toISOString();
+  }
+  return state;
+}
+const saveLocal = (env, state) => env.NEWS ? env.NEWS.put('local:' + state.id, JSON.stringify(state)) : null;
+const publicState = (s) => ({ ...s, articles: shown(s.articles) });
+
+async function handleLocal(reqUrl, env) {
+  const insee = reqUrl.searchParams.get('commune') || '';
+  if (!INSEE_RE.test(insee)) return noStore({ error: 'bad commune' }, 400);
+  const budget = { left: 40 };
+  let state;
+  try { state = await localState(insee, env, budget); }
+  catch (e) { if (e.message === 'bad commune') return noStore({ error: 'bad commune' }, 400); throw e; }
+  if (!state.updated || Date.now() - Date.parse(state.updated) > LOCAL_STALE_MS) {
+    const recent = await refreshRecent(env, state, budget, extractArticleText, insee);
+    const pending = [...recent, ...state.articles.filter(a => a.kind === null)];
+    await classifyPending(env, pending, budget);
+    state.articles = mergeArticles(state.articles, recent);
+    state.updated = new Date().toISOString();
+    await saveLocal(env, state);
+  }
+  return noStore(publicState(state));
+}
+
+async function handleLocalFill(reqUrl, env) {
+  const insee = reqUrl.searchParams.get('commune') || '';
+  const month = reqUrl.searchParams.get('month') || '';
+  if (!INSEE_RE.test(insee)) return noStore({ error: 'bad commune' }, 400);
+  if (!MONTH_RE.test(month)) return noStore({ error: 'bad month' }, 400);
+  const budget = { left: 40 };
+  let state;
+  try { state = await localState(insee, env, budget); }
+  catch (e) { if (e.message === 'bad commune') return noStore({ error: 'bad commune' }, 400); throw e; }
+  if (state.months[month] === 'done') return noStore({ month, status: 'done', added: [] });
+  const { status, added } = await collectMonth(env, state, month, budget, Date.now(), insee);
+  await classifyPending(env, added, budget);
+  state.articles = mergeArticles(state.articles, added);
+  state.months[month] = status === 'done' || state.months[month] === 'done' ? 'done' : 'partial';
+  await saveLocal(env, state);
+  return noStore({ month, status, added: shown(added) });
+}
+
+// Readable text of an article: jina reader first, then a raw paragraph scrape.
+async function extractArticleText(target) {
+  let body = '';
+  try {
+    const r = await fetch('https://r.jina.ai/' + target, { headers: { Accept: 'text/plain' } });
+    if (r.ok) {
+      const t = await r.text();
+      const i = t.indexOf('Markdown Content:');
+      body = (i >= 0 ? t.slice(i + 'Markdown Content:'.length) : t).trim();
+    }
+  } catch (_) { /* fall through to raw scrape */ }
+  if (body.length < 80) {
+    try {
+      const r = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 (wrld-news)' } });
+      const html = (await r.text()).slice(0, MAX_HTML);
+      body = scrapeParagraphs(html);
+    } catch (_) { /* leave body empty */ }
+  }
+  return body;
 }
 
 // This endpoint fetches caller-supplied URLs, so keep it from being used as a
