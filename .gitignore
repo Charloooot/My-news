@@ -8,3 +8,5 @@
 node_modules/
 # per-machine Claude Code permissions
 .claude/settings.local.json
+# brainstorming mockups and throwaway prototypes
+.superpowers/
