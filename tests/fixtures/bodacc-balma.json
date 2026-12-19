@@ -1,0 +1,101 @@
+{
+ "total_count": 8,
+ "results": [
+  {
+   "id": "A20260243368",
+   "dateparution": "2026-12-18",
+   "familleavis": "creation",
+   "commercant": "Paramelle, Rémi Pascal",
+   "ville": "Quint-Fonsegrives",
+   "cp": "31130",
+   "listepersonnes": "{\"personne\": {\"typePersonne\": \"pp\", \"numeroImmatriculation\": {\"numeroIdentification\": \"133 490 029\", \"codeRCS\": \"RCS\", \"nomGreffeImmat\": \"Toulouse\"}, \"nom\": \"Paramelle\", \"prenom\": \"Rémi Pascal\", \"nomUsage\": \"Paramelle\", \"nomCommercial\": \"Rémi Paramelle\"}}",
+   "listeetablissements": "{\"etablissement\": {\"origineFonds\": \"Création\", \"qualiteEtablissement\": \"Etablissement principal\", \"activite\": \"Production audiovisuelle, captation et diffusion d'événements, prestations techniques de tournage et d'événementiel.\", \"adresse\": {\"numeroVoie\": \"7\", \"typeVoie\": \"rue\", \"nomVoie\": \"d'Armagnac\", \"codePostal\": \"31130\", \"ville\": \"Quint-Fonsegrives\"}}}",
+   "jugement": null,
+   "url_complete": "https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:A20260243368"
+  },
+  {
+   "id": "A202602393897",
+   "dateparution": "2026-12-13",
+   "familleavis": "collective",
+   "commercant": "Lorraine Toquée",
+   "ville": "Quint-Fonsegrives",
+   "cp": "31130",
+   "listepersonnes": "{\"personne\": {\"typePersonne\": \"pm\", \"numeroImmatriculation\": {\"numeroIdentification\": \"901 526 988\", \"codeRCS\": \"RCS\", \"nomGreffeImmat\": \"Toulouse\"}, \"denomination\": \"Lorraine Toquée\", \"activite\": \"L'acquisition, la gérance, la mise en gérance, la location, la prise à bail ou en gérance, la vente de tout fonds de commerce de restauration rapide, la fourniture au comptoir d'aliments, de plats préparés, de glaces, de boissons à consommer sur place ou à emporter ; l'achat, la vente au détail (ou en gros) de tout produit concernant l'alimentation, la vente à emporte ou à consommer sur place de ces produits.\", \"formeJuridique\": \"Société par actions simplifiée\", \"adresseSiegeSocial\": {\"numeroVoie\": \"7\", \"typeVoie\": \"avenue\", \"nomVoie\": \"de la Zac Ribaute\", \"codePostal\": \"31130\", \"ville\": \"Quint-Fonsegrives\"}}}",
+   "listeetablissements": null,
+   "jugement": "{\"type\": \"initial\", \"famille\": \"Jugement de clôture\", \"nature\": \"Jugement de clôture pour insuffisance d'actif\", \"date\": \"2026-11-26\", \"complementJugement\": \"Jugement prononçant la clôture de la procédure de liquidation judiciaire pour insuffisance d'actif .\"}",
+   "url_complete": "https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:A202602393897"
+  },
+  {
+   "id": "A202602393880",
+   "dateparution": "2026-12-13",
+   "familleavis": "collective",
+   "commercant": "WIGOS PREMIERES LOGES EVIAN",
+   "ville": "Balma",
+   "cp": "31130",
+   "listepersonnes": "{\"personne\": {\"typePersonne\": \"pm\", \"numeroImmatriculation\": {\"numeroIdentification\": \"881 109 946\", \"codeRCS\": \"RCS\", \"nomGreffeImmat\": \"Toulouse\"}, \"denomination\": \"WIGOS PREMIERES LOGES EVIAN\", \"activite\": \"Promotion immobilière\", \"formeJuridique\": \"Société par actions simplifiée\", \"adresseSiegeSocial\": {\"numeroVoie\": \"3\", \"typeVoie\": \"impasse\", \"nomVoie\": \"Las Carrerroles\", \"codePostal\": \"31130\", \"ville\": \"Balma\"}}}",
+   "listeetablissements": null,
+   "jugement": "{\"type\": \"initial\", \"famille\": \"Jugement d'ouverture\", \"nature\": \"Jugement d'ouverture d'une procédure de redressement judiciaire\", \"date\": \"2026-11-26\", \"complementJugement\": \"Jugement prononçant l'ouverture d'une procédure de redressement judiciaire, désignant : mandataire judiciaire Selas égide prise en la personne de Me Yann Branco-Fernandes 4 Rue Amélie Cs 98034 31080 toulouse Cedex 6. Les déclarations des créances sont à adresser au mandataire judiciaire ou sur le portail électronique prévu par les articles L. 814-2 et L. 814-13 du code de commerce dans les deux mois à compter de la publication au Bodacc.\"}",
+   "url_complete": "https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:A202602393880"
+  },
+  {
+   "id": "A20260237545",
+   "dateparution": "2026-12-10",
+   "familleavis": "creation",
+   "commercant": "AYMO BUSINESS",
+   "ville": "Quint-Fonsegrives",
+   "cp": "31130",
+   "listepersonnes": "{\"personne\": {\"typePersonne\": \"pm\", \"numeroImmatriculation\": {\"numeroIdentification\": \"133 406 090\", \"codeRCS\": \"RCS\", \"nomGreffeImmat\": \"Toulouse\"}, \"denomination\": \"AYMO BUSINESS\", \"formeJuridique\": \"Société par actions simplifiée\", \"capital\": {\"montantCapital\": \"1000\", \"devise\": \"EUR\"}, \"administration\": \"Président : Lacourte, Arnaud, Directeur général : Delaplace, Yannick\", \"adresseSiegeSocial\": {\"numeroVoie\": \"33\", \"typeVoie\": \"boulevard\", \"nomVoie\": \"de la Montagne Noire\", \"codePostal\": \"31130\", \"ville\": \"Quint-Fonsegrives\"}}}",
+   "listeetablissements": "{\"etablissement\": {\"origineFonds\": \"Création\", \"qualiteEtablissement\": \"Etablissement principal\", \"activite\": \"En France et à l'étranger, sous réserve du respect de la réglementation applicable : l'apport d'affaires et la mise en relation commerciale dans le domaine immobilier, notamment l'identification d'opportunités et la simple présentation de contacts à des professionnels habilités, sans intervention dans la négociation ni dans la conclusion des transactions immobilières ; les études, le conseil et l'assistance dans le montage et la valorisation économique et commerciale de projets immobiliers, notamment en matière de division parcellaire, de restructuration, de développement foncier et de faisabilité des opérations ; l'assistance à maîtrise d'ouvrage (Amo) dans ses seules dimensions administratives, économiques, commerciales et financières, notamment l'aide à la définition des besoins, à la préparation de budgets et de calendriers, ainsi qu'à la coordination administrative des intervenants, à l'exclusion des missions de conception technique, de maîtrise d'oeuvre, de direction et d'exécution de travaux ; le conseil et l'accompagnement commercial, administratif et économique de marchands de biens, de promoteurs, d'investisseurs et de porteurs de projets immobiliers, notamment la préparation de bilans prévisionnels d'opération et la recherche de partenaires commerciaux ; la simple mise en relation commerciale avec des professionnels du bâtiment dans le cadre de projets de construction, rénovation, aménagement ou réhabilitation, sans exécution de travaux ni engagement de contractant général ; la perception d'honoraires et de rémunérations correspondant aux prestations effectivement et légalement réalisées, notamment au titre de conventions d'apport d'affaires licites.\", \"adresse\": {\"numeroVoie\": \"33\", \"typeVoie\": \"boulevard\", \"nomVoie\": \"de la Montagne Noire\", \"codePostal\": \"31130\", \"ville\": \"Quint-Fonsegrives\"}}}",
+   "jugement": null,
+   "url_complete": "https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:A20260237545"
+  },
+  {
+   "id": "A20260235678",
+   "dateparution": "2026-12-08",
+   "familleavis": "creation",
+   "commercant": "Cotinat, Léone",
+   "ville": "Balma",
+   "cp": "31130",
+   "listepersonnes": "{\"personne\": {\"typePersonne\": \"pp\", \"numeroImmatriculation\": {\"numeroIdentification\": \"133 025 064\", \"codeRCS\": \"RCS\", \"nomGreffeImmat\": \"Toulouse\"}, \"nom\": \"Cotinat\", \"prenom\": \"Léone\"}}",
+   "listeetablissements": "{\"etablissement\": {\"origineFonds\": \"Création\", \"qualiteEtablissement\": \"Etablissement principal\", \"activite\": \"Prestations de services en cuisine pour traiteurs et restaurateurs.\", \"adresse\": {\"numeroVoie\": \"1\", \"typeVoie\": \"avenue\", \"nomVoie\": \"Victor Hugo\", \"codePostal\": \"31130\", \"ville\": \"Balma\"}}}",
+   "jugement": null,
+   "url_complete": "https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:A20260235678"
+  },
+  {
+   "id": "A20260229327",
+   "dateparution": "2026-11-29",
+   "familleavis": "vente",
+   "commercant": "@ec Audit",
+   "ville": "Balma",
+   "cp": "31130",
+   "listepersonnes": "{\"personne\": {\"typePersonne\": \"pm\", \"numeroImmatriculation\": {\"numeroIdentification\": \"403 335 045\", \"codeRCS\": \"RCS\", \"nomGreffeImmat\": \"Toulouse\"}, \"denomination\": \"@ec Audit\", \"formeJuridique\": \"Société par actions simplifiée\", \"capital\": {\"montantCapital\": \"52383.00\", \"devise\": \"EUR\"}, \"adresseSiegeSocial\": {\"numeroVoie\": \"12\", \"typeVoie\": \"rue\", \"nomVoie\": \"Louis Renault\", \"codePostal\": \"31130\", \"ville\": \"Balma\"}}}",
+   "listeetablissements": null,
+   "jugement": null,
+   "url_complete": "https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:A20260229327"
+  },
+  {
+   "id": "A202602011279",
+   "dateparution": "2026-10-20",
+   "familleavis": "creation",
+   "commercant": "LA CRÈME",
+   "ville": "Balma",
+   "cp": "31130",
+   "listepersonnes": "{\"personne\": {\"typePersonne\": \"pm\", \"numeroImmatriculation\": {\"numeroIdentification\": \"130 947 195\", \"codeRCS\": \"RCS\", \"nomGreffeImmat\": \"Toulouse\"}, \"denomination\": \"LA CRÈME\", \"nomCommercial\": \"LA CRÈME\", \"formeJuridique\": \"Société à responsabilité limitée\", \"capital\": {\"montantCapital\": \"1000\", \"devise\": \"EUR\"}, \"administration\": \"Gérant : Gautrand, Anne-Camille Marie-Sophie, nom d'usage : Bacou-Gautrand, Gérant : Bacou, Anthony Vincent\", \"adresseSiegeSocial\": {\"numeroVoie\": \"15\", \"typeVoie\": \"rue\", \"nomVoie\": \"Robert Desnos\", \"codePostal\": \"31130\", \"ville\": \"Balma\"}}}",
+   "listeetablissements": "{\"etablissement\": {\"origineFonds\": \"Création\", \"qualiteEtablissement\": \"Etablissement principal\", \"activite\": \"Travaux de peinture intérieure des bâtiments ; pose de revêtements muraux et de sols, notamment parquets, sols souples, papiers peints et panneaux décoratifs. L'activité d'architecte d'intérieur et de décorateur comprenant notamment la conception intellectuelle de plans, visuels et 3d; Restructuration d'espace, aménagement intérieur, agencement, home Staging. Activité de service à domicile dit \\\"homme toutes mains\\\" comme les travaux de petit bricolage et activités connexes ou liées. Conception de modèles, patrons, prototypes, plans, dessins de design pour divers domaines d'application (mode, industrie, mobilier.) Ainsi que la fabrication et la vente de mobilier, objets de décoration et créations artisanales.\", \"adresse\": {\"numeroVoie\": \"15\", \"typeVoie\": \"rue\", \"nomVoie\": \"Robert Desnos\", \"codePostal\": \"31130\", \"ville\": \"Balma\"}}}",
+   "jugement": null,
+   "url_complete": "https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:A202602011279"
+  },
+  {
+   "id": "A20260190551",
+   "dateparution": "2026-10-04",
+   "familleavis": "vente",
+   "commercant": "MD COURTAGE, INFINE CONSULTING",
+   "ville": "Quint-Fonsegrives",
+   "cp": "31130",
+   "listepersonnes": "{\"personne\": {\"typePersonne\": \"pm\", \"numeroImmatriculation\": {\"numeroIdentification\": \"904 014 339\", \"codeRCS\": \"RCS\", \"nomGreffeImmat\": \"Toulouse\"}, \"denomination\": \"MD COURTAGE\", \"formeJuridique\": \"Société à responsabilité limitée (à associé unique)\", \"capital\": {\"montantCapital\": \"1000\", \"devise\": \"EUR\"}, \"administration\": \"Gérant : Delon, Matthieu\", \"adresseSiegeSocial\": {\"numeroVoie\": \"25\", \"typeVoie\": \"avenue\", \"nomVoie\": \"Mercure\", \"codePostal\": \"31130\", \"ville\": \"Quint-Fonsegrives\"}}}",
+   "listeetablissements": "{\"etablissement\": {\"origineFonds\": \"Achat\", \"qualiteEtablissement\": \"Etablissement principal\", \"activite\": \"Courtage en opérations de banque et services de paiements\", \"adresse\": {\"numeroVoie\": \"25\", \"typeVoie\": \"avenue\", \"nomVoie\": \"Mercure\", \"codePostal\": \"31130\", \"ville\": \"Quint-Fonsegrives\"}}}",
+   "jugement": null,
+   "url_complete": "https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:A20260190551"
+  }
+ ]
+}

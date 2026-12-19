@@ -62,6 +62,14 @@ Comprendre **comment évoluent les communes** : ce qui s'y passe de négatif (in
 - **Plan gratuit Cloudflare Workers** : 50 sous-requêtes par appel, KV à 1 000 écritures/jour, Workers AI à 10 000 neurones/jour (déjà en partie consommés par la traduction des titres).
 - **Google News RSS** : 100 résultats maximum par requête ; les liens sont codés et ne s'ouvrent pas (pas de décodage par API interne de Google, exclu).
 - **Bing News RSS** : liens directs vers l'éditeur + extrait, mais seulement les dernières semaines.
+- **La Dépêche** (ajout du 2026-12-18) : un flux RSS par commune dans ses dix départements.
+- **actu.fr** (ajout du 2026-12-19) : environ 90 hebdos locaux. Le site refuse les robots, donc on passe par Bing (`site:actu.fr <commune>`). La commune est lue dans l'URL (`/<slug>_<insee>/`).
+- **BODACC** (ajout du 2026-12-19) : annonces légales des entreprises (open data DILA, sans clé, historique complet), interrogées par code postal du territoire, avec des requêtes à part pour la commune recherchée. On garde :
+  - les ouvertures de liquidation, de redressement ou de sauvegarde ;
+  - les rachats de fonds de commerce ;
+  - les créations de sociétés et de commerces ayant un nom.
+
+  On écarte les auto-entrepreneurs sans enseigne, les SCI et les dépôts de comptes. Une commune garde au plus 12 annonces par mois. L'adresse de l'établissement est géocodée par la BAN. C'est la source qui fait vivre les petites communes.
 - **Données publiques de l'État, gratuites et sans clé** : `geo.api.gouv.fr` (communes, intercommunalités, contours) et `api-adresse.data.gouv.fr` (Base Adresse Nationale, géocodage, y compris par lot en CSV).
 - **Carte** : MapLibre 4.7.1, déjà chargé à la demande par l'onglet CAMERAS (`loadMapLibre()` dans `index.html`), et tuiles OpenFreeMap sans clé. Attribution OpenFreeMap / OpenMapTiles / OpenStreetMap obligatoire.
 - Le site est une seule page `index.html` (GitHub Pages) + le Worker `worker.js` ; il doit rester utilisable sur téléphone.
@@ -168,7 +176,7 @@ Géocodage par la Base Adresse Nationale, **limité à la commune** concernée (
   - `communes` : `[{ code, nom, centre:[lon,lat], population }]`
   - `months` : `{ '2026-01': 'done' | 'partial' }`
   - `updated` : date ISO
-  - `articles` : `[{ id, title, url, src, via:'gnews'|'bing', date:'YYYY-MM-DD', kind:'inc'|'pro', sub:'INCENDIE', commune:'31044', place:{ level:'address'|'street'|'quartier'|'commune', label, ll:[lon,lat] } }]`
+  - `articles` : `[{ id, title, url, src, via:'gnews'|'bing'|'depeche'|'bodacc', date:'YYYY-MM-DD', kind:'inc'|'pro', sub:'INCENDIE', commune:'31044', place:{ level:'address'|'street'|'quartier'|'commune', label, ll:[lon,lat] } }]`
 - `id` = empreinte du titre normalisé + source (déduplique Google et Bing).
 - Articles de plus de 13 mois purgés à chaque écriture. Contours des communes **non stockés** : la page les demande directement à `geo.api.gouv.fr`.
 - Écritures KV : une par appel `/local/fill` et une par rafraîchissement, largement sous 1 000/jour pour un usage personnel.

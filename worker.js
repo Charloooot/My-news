@@ -65,7 +65,7 @@ import { collectPolls } from './polls-collector.js';
 import { collectFiches } from './fiches-collector.js';
 import { collectActivity } from './activity-collector.js';
 import { collectConflicts } from './conflicts-collector.js';
-import { loadTerritory, collectMonth, refreshRecent, classifyPending, fetchQuartiers, mergeArticles, needsAi } from './local-collector.js';
+import { loadTerritory, collectMonth, collectBodaccMonth, refreshRecent, classifyPending, fetchQuartiers, mergeArticles, needsAi } from './local-collector.js';
 import { caltransDistrict, nzCameras, spainCameras, icelandCameras, npsWebcams, bcCameras } from './cams.js';
 
 const CORS = {
@@ -417,6 +417,7 @@ async function kvPut(env, key, value) {
   if (!env.NEWS) return;
   try { await env.NEWS.put(key, JSON.stringify(value)); } catch (e) { console.warn('kv put', key, e.message); }
 }
+const BODACC_REV = 1;   // months collected under an older revision get the BODACC notices once
 const monthKey = (id, m) => `local:${id}:${m}`;
 const emptyMonth = () => ({ status: null, filledAt: null, updated: null, articles: [] });
 
@@ -426,6 +427,8 @@ async function localMeta(insee, env, budget) {
   const stored = await kvGet(env, 'local:' + t.id);
   const meta = stored || { id: t.id, name: t.name, epci: t.epci, communes: t.communes, quartiers: [], quartiersAt: null };
   let dirty = !stored;
+  // Territories stored before the BODACC source lack postal codes: take them from geo.api.
+  if (stored && meta.communes.some(c => !Array.isArray(c.cps))) { meta.communes = t.communes; dirty = true; }
   // Quartiers come from Overpass, which is often busy: retry at most once a day.
   if (!meta.quartiers.length && Date.now() - Date.parse(meta.quartiersAt || 0) > 864e5) {
     meta.quartiers = await fetchQuartiers(meta.communes, budget);
@@ -481,8 +484,15 @@ async function handleLocalFill(reqUrl, env) {
   const mv = (await kvGet(env, key)) || emptyMonth();
   const fresh = !monthEnded(month, now) && mv.filledAt && now - Date.parse(mv.filledAt) < MONTH_STALE_MS;
   if (mv.status === 'done' || fresh) {
+    let dirty = false;
+    // A month finished before BODACC was a source gets its notices, once.
+    if (mv.status === 'done' && mv.bodacc !== BODACC_REV) {
+      const { ok, added } = await collectBodaccMonth(meta, month, budget, insee);
+      if (ok) { mv.articles = mergeArticles(mv.articles, added, now); mv.bodacc = BODACC_REV; dirty = true; }
+    }
     // Titles left « à classer » (AI quota, retired model) get another chance.
-    if (await reclassify(env, mv.articles, budget)) await kvPut(env, key, mv);
+    if (await reclassify(env, mv.articles, budget)) dirty = true;
+    if (dirty) await kvPut(env, key, mv);
     return noStore({ month, status: mv.status || 'partial', articles: shown(mv.articles) });
   }
   const { status, added } = await collectMonth(env, meta, month, budget, now, insee);
@@ -490,6 +500,7 @@ async function handleLocalFill(reqUrl, env) {
   const before = mv.articles.length, prevStatus = mv.status;
   mv.articles = mergeArticles(mv.articles, added, now);
   mv.status = status === 'done' ? 'done' : 'partial';
+  if (mv.status === 'done') mv.bodacc = BODACC_REV;
   mv.filledAt = new Date(now).toISOString();
   // The running month always records filledAt (so it is not re-collected for
   // 6 h); an ended month is only written when it changed.

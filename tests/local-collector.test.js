@@ -248,10 +248,11 @@ test('a Paris-size territory fits the budget and completes', async () => {
 });
 
 test('the recent refresh of a Paris-size territory still asks Bing', async () => {
-  let bing = 0;
-  await withFetch(async (u) => { if (String(u).includes('bing.com')) bing++; return new Response('<rss><channel></channel></rss>'); }, () =>
+  let bing = 0, actu = 0;
+  await withFetch(async (u) => { u = String(u); if (u.includes('bing.com')) u.includes('site%3Aactu.fr') ? actu++ : bing++; return new Response('<rss><channel></channel></rss>'); }, () =>
     refreshRecent({}, { communes: bigTerritory(), quartiers: [] }, { left: 34 }, async () => '', '75056'));
   assert.equal(bing, 5);
+  assert.equal(actu, 2);
 });
 
 test('an article read that never answers does not hold the refresh', async () => {
@@ -327,4 +328,128 @@ test('French headlines go to Mistral first (Granite misfiled them on real data)'
   const tried = [];
   await classifyPending({ AI: { run: async (m) => { tried.push(m); return { response: '1: autre' }; } } }, [{ title: 'x', kind: null }], { left: 40 });
   assert.equal(tried[0], '@cf/mistralai/mistral-small-3.1-24b-instruct');
+});
+
+// ── BODACC: legal notices of every commune's businesses ─────────────────────
+import { parseBodacc, bodaccUrls, loadTerritory } from '../local-collector.js';
+const BALMA_AREA = [
+  { code: '31044', nom: 'Balma', centre: [1.5, 43.61], population: 17772, cps: ['31130'] },
+  { code: '31445', nom: 'Quint-Fonsegrives', centre: [1.53, 43.58], population: 7000, cps: ['31130'] },
+];
+
+test('BODACC keeps openings of insolvency, business purchases and named creations', () => {
+  const out = parseBodacc(JSON.parse(fx('bodacc-balma.json')), BALMA_AREA);
+  const by = Object.fromEntries(out.map(a => [a.title.split(' — ')[0], a]));
+  assert.deepEqual(Object.keys(by).sort(), [
+    'Fonds de commerce racheté : MD COURTAGE',
+    'Nouvelle entreprise : AYMO BUSINESS',
+    'Nouvelle entreprise : LA CRÈME',
+    'Nouvelle entreprise : Rémi Paramelle',
+    'Redressement judiciaire : WIGOS PREMIERES LOGES EVIAN',
+  ]);
+  const w = by['Redressement judiciaire : WIGOS PREMIERES LOGES EVIAN'];
+  assert.deepEqual([w.kind, w.sub, w.commune, w.via, w.srcName, w.src], ['pro', 'REDRESSEMENT', '31044', 'bodacc', 'BODACC', 'bodacc.fr']);
+  assert.equal(w.street, '3 impasse Las Carrerroles');
+  assert.equal(w.date, '2026-12-13');
+  assert.match(w.url, /^https:\/\/www\.bodacc\.fr\//);
+  assert.deepEqual([by['Fonds de commerce racheté : MD COURTAGE'].sub, by['Fonds de commerce racheté : MD COURTAGE'].commune], ['REPRISE', '31445']);
+  assert.equal(by['Nouvelle entreprise : LA CRÈME'].sub, 'CRÉATION');
+  // the activity is a short readable phrase, not the legal preamble
+  const aymo = by['Nouvelle entreprise : AYMO BUSINESS'].title.split(' — ')[1];
+  assert.ok(aymo && !/^en france/i.test(aymo) && aymo.length <= 72, aymo);
+  assert.ok(out.every(a => a.place.level === 'commune' && a.id));
+});
+
+test('BODACC notices of a commune outside the territory are dropped', () => {
+  const out = parseBodacc(JSON.parse(fx('bodacc-balma.json')), BALMA_AREA.slice(0, 1));
+  assert.ok(out.length >= 2 && out.every(a => a.commune === '31044'));
+});
+
+test('BODACC keeps at most a dozen notices per commune, failures first', () => {
+  const rec = (i, famille, nature) => ({ id: 'X' + i, dateparution: '2026-06-1' + (i % 10), familleavis: famille, ville: 'Balma', cp: '31130',
+    url_complete: 'https://www.bodacc.fr/x' + i,
+    listepersonnes: JSON.stringify({ personne: { typePersonne: 'pm', denomination: 'SOC ' + i, adresseSiegeSocial: { codePostal: '31130', ville: 'Balma' } } }),
+    listeetablissements: famille === 'creation' ? JSON.stringify({ etablissement: { origineFonds: 'Création', activite: 'Boulangerie', adresse: { ville: 'Balma' } } }) : null,
+    jugement: nature ? JSON.stringify({ famille: "Jugement d'ouverture", nature }) : null });
+  const results = [...Array.from({ length: 20 }, (_, i) => rec(i, 'creation')), rec(99, 'collective', "Jugement d'ouverture de liquidation judiciaire")];
+  const out = parseBodacc({ results }, BALMA_AREA);
+  assert.equal(out.length, 12);
+  assert.ok(out.some(a => a.sub === 'LIQUIDATION'));
+});
+
+test('BODACC queries ask the territory postal codes for the month, two families per call at most', () => {
+  const urls = bodaccUrls(BALMA_AREA, { after: '2026-06-01', before: '2026-07-01' });
+  assert.equal(urls.length, 2);
+  for (const u of urls) {
+    const where = new URL(u).searchParams.get('where');
+    assert.match(where, /cp in \("31130"\)/);
+    assert.match(where, /dateparution>=date'2026-06-01' and dateparution<date'2026-07-01'/);
+  }
+  assert.deepEqual(bodaccUrls([{ code: '1', nom: 'X' }], { after: '2026-06-01', before: '2026-07-01' }), []);
+});
+
+test('a month collects BODACC notices and places them at their address', async () => {
+  const body = fx('bodacc-balma.json');
+  const r = await withFetch(async (u) => {
+    u = String(u);
+    if (u.includes('bodacc')) return new Response(u.includes('creation') ? '{"results":[]}' : body);
+    if (u.includes('api-adresse')) return new Response('id,q,citycode,result_label,result_score,result_type,longitude,latitude\n0,x,31044,3 Impasse Las Carrerroles 31130 Balma,0.9,housenumber,1.49,43.62\n');
+    return new Response('<rss><channel></channel></rss>');
+  }, () => collectMonth({}, { communes: BALMA_AREA, quartiers: [] }, '2026-12', { left: 40 }, Date.UTC(2026, 11, 19), '31044'));
+  const w = r.added.find(a => a.sub === 'REDRESSEMENT');
+  assert.ok(w, JSON.stringify(r.added.map(a => a.title)));
+  assert.deepEqual([w.place.level, w.place.ll], ['address', [1.49, 43.62]]);
+  assert.ok(!('street' in w));
+});
+
+test('a failing BODACC leaves the month partial', async () => {
+  const r = await withFetch(async (u) => String(u).includes('bodacc') ? new Response('busy', { status: 503 }) : new Response('<rss><channel></channel></rss>'), () =>
+    collectMonth({}, { communes: BALMA_AREA, quartiers: [] }, '2026-06', { left: 40 }, Date.UTC(2026, 11, 19), '31044'));
+  assert.equal(r.status, 'partial');
+});
+
+test('the territory carries each commune\'s postal codes', async () => {
+  const t = await withFetch(async (u) => new Response(JSON.stringify({ nom: 'Île-de-Sein', code: '29083', codeEpci: null, centre: { type: 'Point', coordinates: [-4.85, 48.04] }, population: 250, codesPostaux: ['29990'] })), () => loadTerritory('29083'));
+  assert.deepEqual(t.communes[0].cps, ['29990']);
+});
+
+// ── actu.fr (local weeklies) through Bing: the commune is in the URL ────────
+test('the recent refresh asks Bing for actu.fr and files its articles by the URL commune', async () => {
+  const actu = `<rss><channel><item><title>Près de Toulouse. Un nouveau commerce ouvre ses portes avenue de Toulouse</title><link>http://www.bing.com/news/apiclick.aspx?url=https%3a%2f%2factu.fr%2foccitanie%2fbalma_31044%2fun-commerce_1.html&amp;c=1</link><description>Un commerce…</description><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`;
+  const asked = [];
+  const out = await withFetch(async (u) => {
+    u = String(u);
+    if (u.includes('bing.com')) { asked.push(new URL(u).searchParams.get('q')); return new Response(u.includes('site%3Aactu.fr') ? actu : '<rss><channel></channel></rss>'); }
+    return new Response(u.includes('api-adresse') ? 'id,q,citycode\n' : '<rss><channel></channel></rss>');
+  }, () => refreshRecent({}, { communes: [{ code: '31555', nom: 'Toulouse', centre: [1.43, 43.6], population: 514819 }, ...BALMA_AREA], quartiers: [] }, { left: 40 }, async () => '', '31044'));
+  assert.ok(asked.includes('site:actu.fr Balma'), asked.join(' | '));
+  const a = out.find(x => x.src === 'actu.fr');
+  assert.ok(a);
+  assert.equal(a.commune, '31044');   // not Toulouse, which the title names
+});
+
+test('the searched commune gets its own BODACC queries, the rest of the territory the others', () => {
+  const area = [...BALMA_AREA, { code: '31555', nom: 'Toulouse', centre: [1.43, 43.6], population: 514819, cps: ['31000', '31100'] }];
+  const urls = bodaccUrls(area, { after: '2026-06-01', before: '2026-07-01' }, '31555');
+  const cps = urls.map(u => new URL(u).searchParams.get('where').match(/cp in \(([^)]*)\)/)[1]);
+  assert.deepEqual(cps, ['"31000","31100"', '"31000","31100"', '"31130"', '"31130"']);
+  assert.equal(bodaccUrls(BALMA_AREA, { after: '2026-06-01', before: '2026-07-01' }, '31044').length, 2);   // nothing else to ask
+});
+
+test('BODACC activities read as a phrase and addresses lose their flat numbers', () => {
+  const r = { id: 'Z1', dateparution: '2026-06-10', familleavis: 'collective', ville: 'Balma', url_complete: 'https://www.bodacc.fr/z',
+    jugement: JSON.stringify({ famille: "Jugement d'ouverture", nature: "Jugement d'ouverture de liquidation judiciaire" }),
+    listepersonnes: JSON.stringify({ personne: { typePersonne: 'pm', denomination: 'MISSBIO', activite: "L'exploitation de salons de coiffure",
+      adresseSiegeSocial: { numeroVoie: '10', typeVoie: 'rue', nomVoie: 'du Vignemale Appartement B02', ville: 'Balma' } } }) };
+  const [a] = parseBodacc({ results: [r] }, BALMA_AREA);
+  assert.equal(a.title, "Liquidation judiciaire : MISSBIO — l'exploitation de salons de coiffure");
+  assert.equal(a.street, '10 rue du Vignemale');
+});
+
+test('property holding companies (SCI) are not local news', () => {
+  const r = (id, denomination, formeJuridique) => ({ id, dateparution: '2026-06-10', familleavis: 'creation', ville: 'Balma', url_complete: 'https://www.bodacc.fr/' + id,
+    listepersonnes: JSON.stringify({ personne: { typePersonne: 'pm', denomination, formeJuridique } }),
+    listeetablissements: JSON.stringify({ etablissement: { origineFonds: 'Création', activite: 'la propriété et la gestion de biens', adresse: { ville: 'Balma' } } }) });
+  const out = parseBodacc({ results: [r('A', 'SCI DU GRAND BAZAR', 'Société civile'), r('B', 'CLOS OLVÉBA', 'Société civile immobilière'), r('C', 'ATELIER 03', 'SAS')] }, BALMA_AREA);
+  assert.deepEqual(out.map(a => a.title.split(' — ')[0]), ['Nouvelle entreprise : ATELIER 03']);
 });

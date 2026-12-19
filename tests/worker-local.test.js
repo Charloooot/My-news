@@ -7,7 +7,7 @@ const COMMUNE = { nom: 'Île-de-Sein', code: '29083', codeEpci: null, centre: { 
 const day = (d) => new Date(Date.now() - d * 864e5).toUTCString();
 const rss = (items) => `<rss><channel>${items.map(([t, d], i) => `<item><title>${t} - ouest-france.fr</title><link>https://news.google.com/rss/articles/${i}</link><pubDate>${d}</pubDate><source url="https://www.ouest-france.fr">ouest-france.fr</source></item>`).join('')}</channel></rss>`;
 
-function setup({ failPut = false } = {}) {
+function setup({ failPut = false, commune = COMMUNE } = {}) {
   const store = new Map();
   const stats = { puts: 0, google: 0 };
   const env = { NEWS: {
@@ -16,7 +16,8 @@ function setup({ failPut = false } = {}) {
   } };
   globalThis.fetch = async (u) => {
     u = String(u);
-    if (u.includes('geo.api.gouv.fr')) return new Response(JSON.stringify(COMMUNE));
+    if (u.includes('geo.api.gouv.fr')) return new Response(JSON.stringify(commune));
+    if (u.includes('bodacc')) return new Response('{"results":[]}');
     if (u.includes('news.google.com')) {
       stats.google++;
       return new Response(u.includes('when%3A3d')
@@ -28,7 +29,7 @@ function setup({ failPut = false } = {}) {
     return new Response('<rss><channel></channel></rss>');
   };
   const call = async (path) => { const r = await worker.fetch(new Request('https://x' + path), env, { waitUntil() {} }); return [r.status, await r.json()]; };
-  return { call, stats };
+  return { call, stats, store };
 }
 const realFetch = globalThis.fetch;
 test.afterEach(() => { globalThis.fetch = realFetch; });
@@ -76,7 +77,7 @@ test('a stored month with titles still waiting for the AI gets them classified o
     AI: { run: async () => ({ response: '1: projet' }) },
   };
   globalThis.fetch = async (u) => new Response(String(u).includes('geo.api') ? JSON.stringify(COMMUNE) : (String(u).includes('overpass') ? '{"elements":[]}' : '<rss><channel></channel></rss>'));
-  store.set('local:29083', JSON.stringify({ id: '29083', name: 'Île-de-Sein', epci: null, communes: [{ code: '29083', nom: 'Île-de-Sein', centre: [-4.85, 48.04], population: 250 }], quartiers: [{ name: 'Le Port', ll: [-4.85, 48.04], commune: '29083' }], quartiersAt: new Date().toISOString() }));
+  store.set('local:29083', JSON.stringify({ id: '29083', name: 'Île-de-Sein', epci: null, communes: [{ code: '29083', nom: 'Île-de-Sein', centre: [-4.85, 48.04], population: 250, cps: [] }], quartiers: [{ name: 'Le Port', ll: [-4.85, 48.04], commune: '29083' }], quartiersAt: new Date().toISOString() }));
   store.set('local:29083:2026-06', JSON.stringify({ status: 'done', filledAt: '2026-07-02T00:00:00Z', updated: null, articles: [
     { id: 'p1', title: 'Île-de-Sein : la mairie lance la rénovation du quai', date: '2026-06-10', kind: null, sub: null, commune: '29083', place: { level: 'commune', label: 'Île-de-Sein', ll: [-4.85, 48.04] } },
   ] }));
@@ -95,7 +96,7 @@ test('titles filed by an older AI classification are filed again once', async ()
     AI: { run: async () => ({ response: '1: autre' }) },
   };
   globalThis.fetch = async (u) => new Response(String(u).includes('geo.api') ? JSON.stringify(COMMUNE) : '<rss><channel></channel></rss>');
-  store.set('local:29083', JSON.stringify({ id: '29083', name: 'Île-de-Sein', epci: null, communes: [{ code: '29083', nom: 'Île-de-Sein', centre: [-4.85, 48.04], population: 250 }], quartiers: [{ name: 'Le Port', ll: [-4.85, 48.04], commune: '29083' }], quartiersAt: new Date().toISOString() }));
+  store.set('local:29083', JSON.stringify({ id: '29083', name: 'Île-de-Sein', epci: null, communes: [{ code: '29083', nom: 'Île-de-Sein', centre: [-4.85, 48.04], population: 250, cps: [] }], quartiers: [{ name: 'Le Port', ll: [-4.85, 48.04], commune: '29083' }], quartiersAt: new Date().toISOString() }));
   store.set('local:29083:2026-06', JSON.stringify({ status: 'done', filledAt: '2026-07-02T00:00:00Z', updated: null, articles: [
     { id: 'o1', title: 'Octobre Rose récolte 2 300 €', date: '2026-06-10', kind: 'inc', sub: 'INCIDENT', commune: '29083', place: { level: 'commune', label: 'Île-de-Sein', ll: [-4.85, 48.04] } },
     { id: 'k1', title: 'Incendie au port', date: '2026-06-11', kind: 'inc', sub: 'INCENDIE', commune: '29083', place: { level: 'commune', label: 'Île-de-Sein', ll: [-4.85, 48.04] } },
@@ -103,4 +104,36 @@ test('titles filed by an older AI classification are filed again once', async ()
   const r = await (await worker.fetch(new Request('https://x/local/fill?commune=29083&month=2026-06'), env, { waitUntil() {} })).json();
   assert.deepEqual(r.articles.map(a => a.title), ['Incendie au port']);   // the keyword-filed one stays, the AI one is re-filed as « autre »
   assert.equal(puts, 1);
+});
+
+test('a territory stored before postal codes existed gets them', async () => {
+  const { call, store } = setup({ commune: { ...COMMUNE, codesPostaux: ['29990'] } });
+  store.set('local:29083', JSON.stringify({ id: '29083', name: 'Île-de-Sein', epci: null, quartiersAt: new Date().toISOString(),
+    communes: [{ code: '29083', nom: 'Île-de-Sein', centre: [-4.85, 48.04], population: 250 }], quartiers: [{ name: 'Port', ll: [-4.85, 48.04], commune: '29083' }] }));
+  await call('/local/fill?commune=29083&month=2026-06');
+  const meta = JSON.parse(store.get('local:29083'));
+  assert.deepEqual(meta.communes[0].cps, ['29990']);
+  assert.equal(meta.quartiers.length, 1);
+});
+
+test('a month finished before BODACC existed gets its notices once, without asking Google again', async () => {
+  const { call, store, stats } = setup({ commune: { ...COMMUNE, codesPostaux: ['29990'] } });
+  let bodacc = 0;
+  const base = globalThis.fetch;
+  globalThis.fetch = async (u) => {
+    if (!String(u).includes('bodacc')) return base(u);
+    bodacc++;
+    return new Response(JSON.stringify({ results: [{ id: 'B1', dateparution: '2026-06-12', familleavis: 'creation', ville: 'Île-de-Sein', url_complete: 'https://www.bodacc.fr/b1',
+      listepersonnes: JSON.stringify({ personne: { typePersonne: 'pm', denomination: 'CAFÉ DU PORT' } }),
+      listeetablissements: JSON.stringify({ etablissement: { origineFonds: 'Création', activite: 'Bar, restauration', adresse: { ville: 'Île-de-Sein' } } }) }] }));
+  };
+  store.set('local:29083:2026-06', JSON.stringify({ status: 'done', filledAt: '2026-07-02T00:00:00Z', updated: null, articles: [] }));
+  const [, j1] = await call('/local/fill?commune=29083&month=2026-06');
+  assert.equal(j1.status, 'done');
+  assert.ok(j1.articles.some(a => a.via === 'bodacc'), JSON.stringify(j1.articles));
+  assert.equal(stats.google, 0);
+  const n = bodacc;
+  assert.ok(n >= 1);
+  await call('/local/fill?commune=29083&month=2026-06');
+  assert.equal(bodacc, n);
 });

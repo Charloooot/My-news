@@ -30,7 +30,7 @@ function km([lon1, lat1], [lon2, lat2]) {
 // searched = { code, nom, codeEpci|null, centre:[lon,lat] }; communes = the EPCI's communes.
 export function selectTerritory(searched, communes) {
   if (!searched.codeEpci || !communes.length) {
-    return { id: searched.code, communes: [{ code: searched.code, nom: searched.nom, centre: searched.centre, population: searched.population || 0 }] };
+    return { id: searched.code, communes: [{ code: searched.code, nom: searched.nom, centre: searched.centre, population: searched.population || 0, cps: searched.cps || [] }] };
   }
   if (communes.length <= BIG_EPCI) return { id: searched.codeEpci, communes };
   return {
@@ -39,7 +39,7 @@ export function selectTerritory(searched, communes) {
   };
 }
 
-const toCommune = (c) => ({ code: c.code, nom: c.nom, centre: c.centre?.coordinates || null, population: c.population || 0 });
+const toCommune = (c) => ({ code: c.code, nom: c.nom, centre: c.centre?.coordinates || null, population: c.population || 0, cps: c.codesPostaux || [] });
 
 async function geoJson(path) {
   const r = await fetch(GEO + path, { headers: { Accept: 'application/json' } });
@@ -50,13 +50,13 @@ async function geoJson(path) {
 
 // INSEE code → { id, name, epci, searched, communes }
 export async function loadTerritory(insee) {
-  const c = await geoJson(`/communes/${insee}?fields=nom,code,codeEpci,centre,population`);
+  const c = await geoJson(`/communes/${insee}?fields=nom,code,codeEpci,centre,population,codesPostaux`);
   if (!c || !c.code) throw new Error('bad commune');
   const searched = { ...toCommune(c), codeEpci: c.codeEpci || null };
   let communes = [], name = c.nom;
   if (searched.codeEpci) {
     const [list, epci] = await Promise.all([
-      geoJson(`/epcis/${searched.codeEpci}/communes?fields=nom,code,centre,population`),
+      geoJson(`/epcis/${searched.codeEpci}/communes?fields=nom,code,centre,population,codesPostaux`),
       geoJson(`/epcis/${searched.codeEpci}?fields=nom`),
     ]);
     communes = (list || []).map(toCommune).filter(x => x.centre);
@@ -305,10 +305,18 @@ function quartierIn(text, quartiers, code) {
 }
 // raw = { title, url, src, srcName, via, date, desc? }, text = what we know of it.
 // Returns an Article with a commune-or-quartier place, plus `street` to geocode.
+// actu.fr files each article under /<région>/<slug>_<insee>/: the commune is
+// in the URL, more reliable than a title that says « Près de Toulouse ».
+function communeInUrl(url, communes) {
+  if (hostOf(url) !== 'actu.fr') return null;
+  const m = String(url).match(/\/[a-z0-9-]+_(\d[\dab]\d{3})\//i);
+  const code = m && m[1].toUpperCase();
+  return code && communes.some(c => c.code === code) ? code : null;
+}
 function toArticle(raw, text, state, fallbackCommune) {
   const cls = classify(text);
   if (cls.kind === 'noise') return null;
-  let code = findCommune(text, state.communes);
+  let code = communeInUrl(raw.url, state.communes) || findCommune(text, state.communes);
   if (!code && fallbackCommune) {
     // Google matched the commune's name somewhere: keep it, unless the text
     // only uses that name for something else (« l'Union européenne »).
@@ -378,10 +386,109 @@ async function placeStreets(articles, budget) {
 const nextMonth = (m) => { const [y, mo] = m.split('-').map(Number); return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`; };
 const midDay = (a, b) => new Date((Date.parse(a) + Date.parse(b)) / 2).toISOString().slice(0, 10);
 
+// ── BODACC: the legal notices of every business, even in a village ─────────
+// Open data from the DILA, no key, full history. Kept: openings of insolvency
+// proceedings, purchases of a business, creations of a company or of a named
+// shop. Sole traders working from home and yearly accounts are left out.
+const BODACC = 'https://bodacc-datadila.opendatasoft.com/api/explore/v2.1/catalog/datasets/annonces-commerciales/records';
+const BODACC_FIELDS = 'id,dateparution,familleavis,commercant,ville,cp,listepersonnes,listeetablissements,jugement,url_complete';
+const BODACC_PER_COMMUNE = 12;   // a Toulouse month has hundreds: the map shows the notable ones
+// The searched commune is asked on its own: 100 answers per call, and around
+// Toulouse the city alone fills them.
+export function bodaccUrls(communes, range, focus = null) {
+  const cpsOf = (list) => [...new Set(list.flatMap(c => c.cps || []))];
+  const mine = cpsOf(communes.filter(c => c.code === focus));
+  const rest = cpsOf(communes).filter(cp => !mine.includes(cp));
+  return [mine, rest].filter(cps => cps.length).flatMap(cps => bodaccCalls(cps, range));
+}
+function bodaccCalls(cps, range) {
+  const list = (xs) => xs.map(x => `"${x}"`).join(',');
+  return [['collective', 'vente'], ['creation']].map(fams => `${BODACC}?${new URLSearchParams({
+    select: BODACC_FIELDS,
+    where: `cp in (${list(cps)}) and familleavis in (${list(fams)}) and dateparution>=date'${range.after}' and dateparution<date'${range.before}'`,
+    order_by: 'dateparution desc', limit: '100',
+  })}`);
+}
+const jsonField = (v) => { if (v && typeof v === 'object') return v; try { return JSON.parse(v || 'null'); } catch { return null; } };
+const one = (x) => Array.isArray(x) ? x[0] : x;
+const placeKey = (s) => norm(s).replace(/\bste\b/g, 'sainte').replace(/\bst\b/g, 'saint').replace(/[^a-z0-9]+/g, ' ').trim();
+const PROCEDURES = [['liquidation', 'LIQUIDATION', 'Liquidation judiciaire'], ['redressement', 'REDRESSEMENT', 'Redressement judiciaire'], ['sauvegarde', 'SAUVEGARDE', 'Procédure de sauvegarde']];
+// « En France et à l'étranger, sous réserve … : l'apport d'affaires … » → « l'apport d'affaires et la mise en relation… »
+function shortActivity(s) {
+  let t = String(s || '').replace(/\s+/g, ' ').trim();
+  const colon = t.indexOf(':');
+  if (colon > 0 && colon < 160 && /^(?:en france|dans tous pays|en tous pays|la soci[eé]t[eé] a pour objet|sous r[eé]serve|directement ou indirectement)/i.test(t)) t = t.slice(colon + 1).trim();
+  t = t.replace(/^en france(?: et (?:à|a) l'[eé]tranger| et dans tous pays)?,?\s*/i, '').split(/[;.](?:\s|$)/)[0].trim();
+  if (t.length > 70) t = t.slice(0, 69).replace(/[\s,]+\S*$/, '') + '…';
+  return /^\p{Lu}(?:\p{Ll}|['’]\p{Ll})/u.test(t) ? t[0].toLowerCase() + t.slice(1) : t;
+}
+const euros = (s) => { const m = String(s || '').match(/(\d[\d\s]*)(?:,\d+)?\s*euros/i); return m ? ` · ${Number(m[1].replace(/\s/g, '')).toLocaleString('fr-FR')} €` : ''; };
+
+// BODACC records → Articles (with `street` to geocode), ranked failures first.
+export function parseBodacc(json, communes) {
+  const byKey = new Map(communes.map(c => [placeKey(c.nom), c]));
+  const out = [], ids = new Set();
+  for (const r of json?.results || []) {
+    if (ids.has(r.id)) continue;
+    ids.add(r.id);
+    const p = one(jsonField(r.listepersonnes)?.personne) || {};
+    const e = one(jsonField(r.listeetablissements)?.etablissement) || {};
+    const name = p.nomCommercial || e.enseigne || p.denomination;
+    if (!name) continue;                                  // a person trading under their own name
+    if (/^sci\b/i.test(name) || /civile immobili/i.test(p.formeJuridique || '')) continue;   // property holdings
+    const addr = e.adresse || p.adresseSiegeSocial || {};
+    const c = byKey.get(placeKey(addr.ville || r.ville)) || byKey.get(placeKey(r.ville));
+    if (!c) continue;
+    let sub, head, rank;
+    if (r.familleavis === 'collective') {
+      const j = jsonField(r.jugement) || {};
+      const what = norm(`${j.famille || ''} ${j.nature || ''}`);
+      const proc = PROCEDURES.find(([w]) => what.includes(w));
+      if (!proc || !/ouverture|conversion|prononcant/.test(what)) continue;   // claims, closings, plans: no news
+      [, sub, head] = proc; rank = 0;
+    } else if (r.familleavis === 'vente') {
+      if (!/^achat/i.test(e.origineFonds || '')) continue;                    // mergers between holdings
+      sub = 'REPRISE'; head = 'Fonds de commerce racheté'; rank = 1;
+    } else if (r.familleavis === 'creation') {
+      sub = 'CRÉATION'; head = 'Nouvelle entreprise'; rank = 2;
+    } else continue;
+    const act = shortActivity(e.activite || p.activite);
+    const voie = String(addr.nomVoie || '').replace(/\s+(?:-\s*)?(?:appartement|app?t|b[aâ]timent|b[aâ]t|r[eé]sidence|lot|zac|cedex|bp|bo[iî]te)\b.*$/i, '').trim();
+    const street = voie ? [addr.numeroVoie, addr.typeVoie, voie].filter(Boolean).join(' ') : null;
+    out.push({ rank, a: {
+      id: articleId('bodacc ' + r.id, 'bodacc.fr'), title: `${head} : ${name}${act ? ' — ' + act : ''}${sub === 'REPRISE' ? euros(e.origineFonds) : ''}`,
+      url: r.url_complete || `https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:${r.id}`,
+      src: 'bodacc.fr', srcName: 'BODACC', via: 'bodacc', date: r.dateparution, kind: 'pro', sub, commune: c.code,
+      place: { level: 'commune', label: c.nom, ll: c.centre }, street,
+    } });
+  }
+  out.sort((x, y) => x.rank - y.rank || String(y.a.date).localeCompare(String(x.a.date)));
+  const per = new Map();
+  return out.filter(({ a }) => { const n = (per.get(a.commune) || 0) + 1; per.set(a.commune, n); return n <= BODACC_PER_COMMUNE; }).map(x => x.a);
+}
+
+async function fetchBodacc(state, range, budget, focus) {
+  const notices = [];
+  let ok = true;
+  await pool(bodaccUrls(state.communes, range, focus), 2, async (u) => {
+    try { notices.push(...((await (await spend(budget, u)).json()).results || [])); }
+    catch (e) { warn('bodacc', e); ok = false; }
+  });
+  return { ok, added: parseBodacc({ results: notices }, state.communes).filter(a => a.date >= range.after && a.date < range.before) };
+}
+// For a month collected before BODACC was a source: only its notices.
+export async function collectBodaccMonth(state, month, budget, focus = null) {
+  const { ok, added } = await fetchBodacc(state, { after: `${month}-01`, before: `${nextMonth(month)}-01` }, budget, focus);
+  return { ok, added: await placeStreets(added, budget) };
+}
+
 export async function collectMonth(env, state, month, budget, nowMs = Date.now(), focus = null) {
   const range = { after: `${month}-01`, before: `${nextMonth(month)}-01` };
   let complete = true, throttled = false;
   const raws = [];
+  // BODACC first: it answers from Cloudflare when Google does not.
+  const bodacc = await fetchBodacc(state, range, budget, focus);
+  if (!bodacc.ok) complete = false;
   const run = async (names, r, depth) => {
     if (throttled) { complete = false; return; }   // Google said slow down: stop asking for this month
     const q = names.map(x => `"${x.nom}"`).join(' OR ') + ' ' + rangeSuffix(r);
@@ -404,8 +511,8 @@ export async function collectMonth(env, state, month, budget, nowMs = Date.now()
   };
   await pool(queryGroups(state.communes, range, focus), 3, g => run(g.names, range, 0));
 
-  const seen = new Set();
-  const added = [];
+  const added = bodacc.added;
+  const seen = new Set(added.map(a => a.id));
   for (const { it, single } of raws) {
     if (it.date < range.after || it.date >= range.before) continue;
     const a = toArticle(it, it.title, state, single);
@@ -428,6 +535,8 @@ export async function refreshRecent(env, state, budget, readText, focus = null, 
   // then Bing, then Google — each takes its budget in that order.
   const depeche = ordered.filter(c => depecheFeed(c)).slice(0, 8);
   const bingFor = ordered.slice(0, depeche.length ? 2 : 5);
+  // actu.fr (≈ 90 local weeklies) refuses robots but Bing indexes it.
+  const actuFor = ordered.slice(0, 2);
   const fetchList = async (what, url, parse, push) => {
     try { for (const it of parse(await (await spend(budget, url)).text())) push(it); }
     catch (e) { warn(what, e); }
@@ -437,6 +546,8 @@ export async function refreshRecent(env, state, budget, readText, focus = null, 
       it => raws.push({ it, text: `${it.title}. ${it.desc || ''}`, single: c.code }))),
     ...bingFor.map(c => () => fetchList('bing', bingUrl(`"${c.nom}"`), parseBingNewsRss,
       it => raws.push({ it, text: `${it.title}. ${it.desc || ''}`, single: null }))),   // Bing ignores quotes: the text must name a commune
+    ...actuFor.map(c => () => fetchList('actu', bingUrl(`site:actu.fr ${c.nom}`), parseBingNewsRss,
+      it => raws.push({ it, text: `${it.title}. ${it.desc || ''}`, single: null }))),
     ...queryGroups(state.communes, null, focus).map(g => () => fetchList('google recent', gnewsUrl(g.q), parseGoogleNewsRss,
       it => raws.push({ it, text: it.title, single: g.names.length === 1 ? g.names[0].code : null }))),
   ];

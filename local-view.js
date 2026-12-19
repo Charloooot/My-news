@@ -18,11 +18,21 @@ let MARKERS = [];        // every marker on the map (signals, halos, cards), wha
 let filling = 0;         // generation of the running backfill loop (0 = none)
 let rotating = false, lastT = 0;
 
+// Before any search the tab shows Paris in 3D, slowly turning: scenery only,
+// no articles and no call to the Worker.
+const PARIS_VIEW = { center: [2.3376, 48.8606], zoom: 15.3, pitch: 62, bearing: -25 };
 export function openLocal(root, opts) {
   open = true;
-  if (!ctx) { ctx = { root, ...opts }; injectCss(); buildShell(); }
+  const first = !ctx;
+  if (first) { ctx = { root, ...opts }; injectCss(); buildShell(); }
   if (map) map.resize();
   if (S && filling !== gen) fillLoop(gen);
+  if (first) ensureMap(PARIS_VIEW.center).then(m => {
+    if (S || gen) return;                // a search already took over
+    m.jumpTo(PARIS_VIEW);
+    rotating = true; lastT = 0; requestAnimationFrame(spin);
+  }).catch(() => { /* the hint still invites a search */ });
+  else if (!S && !gen && map) { rotating = true; lastT = 0; requestAnimationFrame(spin); }
 }
 export function closeLocal() {
   open = false;
@@ -140,6 +150,7 @@ function spin(t) { if (!rotating || !open) return; if (lastT) map.setBearing(map
 // ── Search → territory ──────────────────────────────────────────────────────
 async function search(c) {
   const my = ++gen;
+  stopSpin();                     // leave the Paris scenery
   filling = 0;
   S = null;                       // the old territory can't be rendered or filled any more
   clearMarkers();
@@ -396,7 +407,8 @@ function injectCss() {
 
   #localStage .lc-ctrl button, #localStage .lc-btn { background: rgba(5,11,24,0.82); color: var(--cyan); border: 1px solid var(--line2); font: inherit; font-size: 10px; letter-spacing: 0.16em; padding: 6px 10px; cursor: pointer; }
   #localStage .lc-ctrl button:hover, #localStage .lc-ctrl button.on, #localStage .lc-btn:hover { background: rgba(0,240,255,0.12); }
-  #localStage .lc-hint { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 2; max-width: 420px; text-align: center; color: var(--dim); font-size: 12px; line-height: 1.6; }
+  #localStage .lc-hint { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 2; max-width: 420px; text-align: center; color: var(--paper); font-size: 12px; line-height: 1.6;
+    background: rgba(5,11,24,0.78); border: 1px solid var(--line2); padding: 14px 18px; backdrop-filter: blur(4px); }
   #localStage .r { color: var(--red); } #localStage .g { color: var(--green); }
   #localStage .lc-banner { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 3; background: rgba(5,11,24,0.88); border: 1px solid var(--cyan); color: var(--cyan); font-size: 10px; letter-spacing: 0.2em; padding: 6px 12px; }
   #localStage .lc-banner span { color: var(--dim); letter-spacing: 0.08em; }
