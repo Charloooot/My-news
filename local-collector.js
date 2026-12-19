@@ -142,7 +142,7 @@ const NOISE = words([
   'resultats? des elections', 'annonces? immobilieres?', 'immobilier', 'location (?:appartement|maison|bien)', 'agenda', 'que faire',
   'sortir', 'marche de noel', 'braderie', 'loto', 'vide-greniers?', 'horoscope', 'meteo',
   'remerciements', 'avis de deces', 'obseques', 'necrologie', 'incroyable talent', 'the voice', 'star academy', 'koh-lanta',
-  'theatre', 'mise en scene', 'films?', 'cinema', 'documentaires?', 'romans?', 'series? tele',
+  'deces \\(\\d+', 'theatre', 'mise en scene', 'films?', 'cinema', 'documentaires?', 'romans?', 'series? tele',
 ].join('|'));
 const INC = [
   ['INCENDIE', 'incendies?|feux? de|flammes|brule|pompiers'],

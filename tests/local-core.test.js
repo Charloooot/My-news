@@ -134,3 +134,41 @@ test('clicking another commune of the territory moves the focus there', () => {
   assert.equal(communeToFocus([f('69123')], territory, '31044'), null);    // outside the territory
   assert.equal(communeToFocus([], territory, '31044'), null);
 });
+
+import { markerPlan } from '../local-core.js';
+test('only the focused commune shows its exact places; the others are one point each', () => {
+  const PRECISE = new Set(['address', 'street', 'landmark']);
+  const communes = [{ code: 'B', centre: [1.5, 43.6] }, { code: 'T', centre: [1.43, 43.6] }];
+  const art = (id, commune, level, ll) => ({ id, commune, kind: 'inc', place: { level, ll } });
+  const arts = [
+    art('b1', 'B', 'address', [1.49, 43.61]), art('b2', 'B', 'street', [1.51, 43.62]), art('b3', 'B', 'commune', [1.5, 43.6]),
+    art('t1', 'T', 'address', [1.44, 43.61]), art('t2', 'T', 'street', [1.42, 43.59]), art('t3', 'T', 'quartier', [1.45, 43.58]),
+  ];
+  const plan = markerPlan(arts, communes, 'B', PRECISE);
+  assert.deepEqual(plan.pins.map(a => a.id), ['b1', 'b2']);
+  assert.equal(plan.halos.length, 2);
+  const t = plan.halos.find(h => h.list[0].commune === 'T');
+  assert.deepEqual(t.ll, [1.43, 43.6]);                          // the commune's centre, not one of its addresses
+  assert.deepEqual(t.list.map(a => a.id), ['t1', 't2', 't3']);
+  // focus moves to T: its places open up, B folds into one point
+  const p2 = markerPlan(arts, communes, 'T', PRECISE);
+  assert.deepEqual(p2.pins.map(a => a.id), ['t1', 't2']);
+  assert.deepEqual(p2.halos.find(h => h.list[0].commune === 'B').list.map(a => a.id), ['b1', 'b2', 'b3']);
+});
+
+import { communeNames } from '../local-core.js';
+test('the LOCAL map can carry text without the world map\'s place names', () => {
+  const st = holoMapStyle({ glyphs: true });
+  assert.match(st.glyphs, /openfreemap\.org\/fonts/);
+  assert.ok(!st.layers.some(l => l.type === 'symbol'));
+});
+test('commune names: one point per clickable commune, the focused one first, then by population', () => {
+  const communes = [{ code: 'A', nom: 'Aussonne', centre: [1, 43], population: 7000 }, { code: 'T', nom: 'Toulouse', centre: [1.4, 43.6], population: 500000 }, { code: 'M', nom: 'Mondonville', centre: [1.2, 43.7], population: 4800 }];
+  const fc = communeNames(communes, 'M');
+  assert.equal(fc.type, 'FeatureCollection');
+  const by = Object.fromEntries(fc.features.map(f => [f.properties.code, f]));
+  assert.deepEqual(by.M.geometry.coordinates, [1.2, 43.7]);
+  assert.deepEqual([by.M.properties.sel, by.T.properties.sel], [true, false]);
+  assert.ok(by.M.properties.rank < by.T.properties.rank && by.T.properties.rank < by.A.properties.rank);
+  assert.equal(by.T.properties.nom, 'Toulouse');
+});

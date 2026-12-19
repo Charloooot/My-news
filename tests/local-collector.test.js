@@ -478,3 +478,8 @@ test('property holding companies (SCI) are not local news', () => {
   assert.deepEqual(out.map(a => a.title.split(' — ')[0]), ['Nouvelle entreprise : ATELIER 03']);
   assert.equal(out[0].name, 'ATELIER 03');
 });
+
+test('an obituary notice is not an incident', () => {
+  assert.equal(classify('Mme PEYROUS Léonie : Décès (03 novembre 2026) Sud-Ouest').kind, 'noise');
+  assert.equal(classify('Gelos : décès d\'un motard après une chute').kind, 'inc');
+});

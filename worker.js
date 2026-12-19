@@ -486,8 +486,9 @@ async function handleLocalFill(reqUrl, env) {
   const fresh = !monthEnded(month, now) && mv.filledAt && now - Date.parse(mv.filledAt) < MONTH_STALE_MS;
   if (mv.status === 'done' || fresh) {
     let dirty = false;
-    // A month finished before BODACC was a source gets its notices, once.
-    if (mv.status === 'done' && mv.bodacc !== BODACC_REV) {
+    // A month collected under an older BODACC rule (or before BODACC) gets its
+    // notices, once — the running month too, without waiting for the 6 h.
+    if (mv.bodacc !== BODACC_REV) {
       const { ok, added } = await collectBodaccMonth(meta, month, budget, insee);
       if (ok) { mv.articles = mergeArticles(mv.articles.filter(a => a.via !== 'bodacc'), added, now); mv.bodacc = BODACC_REV; dirty = true; }
     }

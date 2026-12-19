@@ -151,3 +151,15 @@ test('notices filed by an older BODACC rule are replaced, and stored titles that
   const [, j] = await call('/local/fill?commune=29083&month=2026-06');
   assert.deepEqual(j.articles.map(a => a.id), ['fire']);
 });
+
+test('the running month, collected before BODACC, gets its notices without waiting six hours', async () => {
+  const { call, store } = setup({ commune: { ...COMMUNE, codesPostaux: ['29990'] } });
+  let bodacc = 0;
+  const base = globalThis.fetch;
+  globalThis.fetch = async (u) => { if (String(u).includes('bodacc')) { bodacc++; return new Response('{"results":[]}'); } return base(u); };
+  const month = new Date().toISOString().slice(0, 7);
+  store.set(`local:29083:${month}`, JSON.stringify({ status: 'partial', filledAt: new Date(Date.now() - 3600e3).toISOString(), updated: null, articles: [] }));
+  await call(`/local/fill?commune=29083&month=${month}`);
+  assert.ok(bodacc >= 1);
+  assert.equal(JSON.parse(store.get(`local:29083:${month}`)).bodacc, 2);
+});

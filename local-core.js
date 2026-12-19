@@ -65,8 +65,9 @@ export function pickBanResult(json) {
 // ── Holographic map style (MapLibre, OpenFreeMap vector tiles) ──────────────
 // Dark ink ground, cyan neon roads dimmed when zoomed out, blue-night water,
 // translucent cyan building volumes with a glowing footprint from zoom 13.
-// `world: true` (the global MAP view) adds country borders and place names.
-export function holoMapStyle({ buildings = true, world = false } = {}) {
+// `world: true` (the global MAP view) adds country borders and place names;
+// `glyphs: true` only lets the page add its own text layers (LOCAL's commune names).
+export function holoMapStyle({ buildings = true, world = false, glyphs = false } = {}) {
   const layers = [
     { id: 'bg', type: 'background', paint: { 'background-color': '#02060e' } },
     { id: 'park', type: 'fill', source: 'omt', 'source-layer': 'park', paint: { 'fill-color': '#031512', 'fill-opacity': 0.8 } },
@@ -100,8 +101,8 @@ export function holoMapStyle({ buildings = true, world = false } = {}) {
     sources: { omt: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' } },
     layers,
   };
+  if (world || glyphs) style.glyphs = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
   if (world) {
-    style.glyphs = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
     const label = (id, filter, minzoom, maxzoom, size, color, spacing) => ({
       id, type: 'symbol', source: 'omt', 'source-layer': 'place', filter, minzoom, maxzoom,
       layout: { 'text-field': ['coalesce', ['get', 'name:fr'], ['get', 'name:latin'], ['get', 'name']], 'text-font': ['Noto Sans Regular'],
@@ -226,4 +227,32 @@ export function declutter(boxes, pad = 2) {
 export function communeToFocus(features, territory, current) {
   const code = features?.[0]?.properties?.code;
   return code && code !== current && territory.includes(code) ? code : null;
+}
+
+// Only the focused commune shows its exact places (pins, plus one halo per
+// imprecise place); every other commune is a single point at its centre with
+// its counts. → { pins: [article], halos: [{ ll, list }] }
+export function markerPlan(articles, communes, sel, precise) {
+  const centre = new Map(communes.map(c => [c.code, c.centre]));
+  const pins = [], halos = new Map();
+  for (const a of articles) {
+    if (!a.place?.ll) continue;
+    const mine = a.commune === sel;
+    if (mine && precise.has(a.place.level)) { pins.push(a); continue; }
+    const ll = mine ? a.place.ll : (centre.get(a.commune) || a.place.ll);
+    const k = mine ? 'p:' + ll.join(',') : 'c:' + a.commune;
+    if (!halos.has(k)) halos.set(k, { ll, list: [] });
+    halos.get(k).list.push(a);
+  }
+  return { pins, halos: [...halos.values()] };
+}
+
+// The names of the communes one can click, as points at their centres.
+// rank orders the labels when they collide: the focused commune, then the most populous.
+export function communeNames(communes, sel) {
+  const order = [...communes].sort((a, b) => (b.code === sel) - (a.code === sel) || (b.population || 0) - (a.population || 0));
+  return { type: 'FeatureCollection', features: order.filter(c => c.centre).map((c, rank) => ({
+    type: 'Feature', geometry: { type: 'Point', coordinates: c.centre },
+    properties: { code: c.code, nom: c.nom, sel: c.code === sel, rank },
+  })) };
 }

@@ -1,7 +1,7 @@
 // LOCAL tab: search a French commune → 3D holographic view of its territory,
 // incidents (red) and projects (green) of the last 30 days, 12-month archives.
 // Loaded on demand by index.html (dynamic import) the first time the tab opens.
-import { holoMapStyle, periodOf, inPeriod, communeStats, timelineBuckets, monthsToFetch, extractStreet, pickBanResult, extractLandmarks, pickNominatim, wheelIntent, pinLabel, declutter, communeToFocus } from './local-core.js';
+import { holoMapStyle, periodOf, inPeriod, communeStats, timelineBuckets, monthsToFetch, extractStreet, pickBanResult, extractLandmarks, pickNominatim, wheelIntent, pinLabel, declutter, communeToFocus, markerPlan, communeNames } from './local-core.js';
 
 const GEO = 'https://geo.api.gouv.fr';
 const MONTHS_LONG = ['JANVIER', 'FÉVRIER', 'MARS', 'AVRIL', 'MAI', 'JUIN', 'JUILLET', 'AOÛT', 'SEPTEMBRE', 'OCTOBRE', 'NOVEMBRE', 'DÉCEMBRE'];
@@ -86,7 +86,7 @@ function ensureMap(center) {
   if (mapReady) return mapReady;
   mapReady = ctx.loadMapLibre().then(lib => new Promise((resolve) => {
     ml = lib;
-    map = new ml.Map({ container: $('#lcMap'), style: holoMapStyle(), center, zoom: 11, pitch: 45, maxPitch: 80, antialias: true, attributionControl: false });
+    map = new ml.Map({ container: $('#lcMap'), style: holoMapStyle({ glyphs: true }), center, zoom: 11, pitch: 45, maxPitch: 80, antialias: true, attributionControl: false });
     map.addControl(new ml.AttributionControl({ compact: true, customAttribution: '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · communes : geo.api.gouv.fr' }), 'bottom-right');
     map.on('mousedown', stopSpin); map.on('touchstart', stopSpin);
     map.on('move', scheduleDeclutter);
@@ -97,6 +97,17 @@ function ensureMap(center) {
       map.addLayer({ id: 'lc-fill', type: 'fill', source: 'lc-communes', paint: { 'fill-color': '#00f0ff', 'fill-opacity': 0.015 } }, 'bld-foot');
       map.addLayer({ id: 'lc-glow', type: 'line', source: 'lc-communes', paint: { 'line-color': '#00f0ff', 'line-blur': 6, 'line-width': 7, 'line-opacity': 0.3 } });
       map.addLayer({ id: 'lc-line', type: 'line', source: 'lc-communes', paint: { 'line-color': '#bff9ff', 'line-width': 1.4, 'line-opacity': 0.75, 'line-dasharray': [3, 2] } });
+      // The name of every commune one can click; the focused one brighter.
+      map.addSource('lc-names', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({ id: 'lc-names', type: 'symbol', source: 'lc-names',
+        layout: { 'text-field': ['get', 'nom'], 'text-font': ['Noto Sans Bold'], 'text-transform': 'uppercase',
+          'text-size': ['interpolate', ['linear'], ['zoom'], 9, ['case', ['get', 'sel'], 12, 9.5], 14, ['case', ['get', 'sel'], 15, 12]],
+          'text-letter-spacing': 0.14, 'text-offset': [0, 1.4], 'text-anchor': 'top', 'text-max-width': 10, 'text-padding': 6,
+          'symbol-sort-key': ['get', 'rank'] },
+        paint: { 'text-color': ['case', ['get', 'sel'], '#eaffff', 'rgba(0,240,255,0.78)'], 'text-halo-color': 'rgba(2,6,14,0.92)', 'text-halo-width': 1.6, 'text-halo-blur': 0.4 } });
+      map.on('click', 'lc-names', (e) => { if (S) { const code = communeToFocus(e.features, S.state.communes.map(c => c.code), S.sel); if (code) selectCommune(code); } });
+      map.on('mouseenter', 'lc-names', (e) => { map.getCanvas().style.cursor = S && communeToFocus(e.features, S.state.communes.map(c => c.code), S.sel) ? 'pointer' : ''; });
+      map.on('mouseleave', 'lc-names', () => { map.getCanvas().style.cursor = ''; });
       // Zoomed out, a click on another commune of the territory focuses it.
       map.on('click', 'lc-fill', (e) => { if (S) { const code = communeToFocus(e.features, S.state.communes.map(c => c.code), S.sel); if (code) selectCommune(code); } });
       map.on('mousemove', 'lc-fill', (e) => { map.getCanvas().style.cursor = S && communeToFocus(e.features, S.state.communes.map(c => c.code), S.sel) ? 'pointer' : ''; });
@@ -144,11 +155,16 @@ function bounds(communes) {
   return [[Math.min(...lons) - 0.03, Math.min(...lats) - 0.03], [Math.max(...lons) + 0.03, Math.max(...lats) + 0.03]];
 }
 // The focus moves to another commune: outline, cards, panel and camera follow.
+function setNames() {
+  const src = map?.getSource('lc-names');
+  if (src) src.setData(S ? communeNames(S.state.communes, S.sel) : { type: 'FeatureCollection', features: [] });
+}
 function selectCommune(code) {
   if (!S) return;
   S.sel = code;
   stopSpin();
   if (map.getSource('lc-communes')) styleCommunes(code, S.state.communes.map(x => x.code));
+  setNames();
   render();
   camera('commune');
 }
@@ -163,11 +179,11 @@ function spin(t) { if (!rotating || !open) return; if (lastT) map.setBearing(map
 
 // ── Search → territory ──────────────────────────────────────────────────────
 async function search(c) {
-  const my = ++gen;
-  stopSpin();                     // leave the Paris scenery
+  const my = ++gen;               // the Paris scenery keeps turning while the articles load
   filling = 0;
   S = null;                       // the old territory can't be rendered or filled any more
   clearMarkers();
+  setNames();
   $('#lcTl').hidden = true; $('#lcBanner').hidden = true; $('#lcCtrl').hidden = true;
   $('#lcHint').hidden = true;
   showPanel(`<div class="lc-k">CHARGEMENT…</div><h3>${esc(c.nom)}</h3><div class="lc-k">Collecte des articles des 30 derniers jours.</div>`);
@@ -190,6 +206,8 @@ async function search(c) {
   $('#lcBrand').innerHTML = `<span class="lc-k">LOCAL // </span><b>${esc(state.name.toUpperCase())}</b><br><span class="lc-k">${state.communes.length} COMMUNE${state.communes.length > 1 ? 'S' : ''} · RECHERCHE « ${esc(c.nom.toUpperCase())} »</span>`;
   $('#lcCtrl').hidden = false;
   loadContours(state, c.code, my);
+  setNames();
+  stopSpin();                     // articles are here: leave the Paris scenery
   map.fitBounds(bounds(state.communes), { pitch: 45, bearing: 0, duration: 1800, padding: 40 });
   setTimeout(() => { if (my === gen) camera('commune'); }, 2000);
   render();
@@ -253,16 +271,10 @@ function render() {
   const now = Date.now();
   const period = periodOf(S.view, now);
   const arts = inPeriod(S.state.articles, period);
-  // Precise articles get their own pin; the rest share one halo per place.
-  const groups = new Map();
-  for (const a of arts) {
-    if (!a.place?.ll) continue;
-    if (PRECISE.has(a.place.level)) { MARKERS.push(pin(a)); continue; }
-    const k = a.place.ll.join(',');
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(a);
-  }
-  for (const list of groups.values()) MARKERS.push(halo(list));
+  // The focused commune shows its exact places; the others are one point each.
+  const plan = markerPlan(arts, S.state.communes, S.sel, PRECISE);
+  for (const a of plan.pins) MARKERS.push(pin(a));
+  for (const h of plan.halos) MARKERS.push(halo(h.list, h.ll));
   const stats = communeStats(S.state.articles, S.state.communes, period);
   const shownCards = phone() ? stats.filter(s => s.code === S.searched.code)
     : [stats.find(s => s.code === S.searched.code), ...stats.filter(s => s.code !== S.searched.code && s.inc + s.pro > 0).slice(0, 5)].filter(Boolean);
@@ -297,16 +309,17 @@ function pin(a) {
   el.addEventListener('click', (e) => { e.stopPropagation(); focus(a); });
   return new ml.Marker({ element: el, anchor: 'bottom' }).setLngLat(a.place.ll).addTo(map);
 }
-function halo(list) {
+function halo(list, ll) {
   const inc = list.filter(a => a.kind === 'inc').length, pro = list.length - inc;
   const el = document.createElement('div');
   const size = Math.min(70, 22 + Math.sqrt(list.length) * 8);
   el.className = `lc-halo ${inc >= pro ? 'inc' : 'pro'}`;
   el.style.width = el.style.height = size + 'px';
   el.innerHTML = `<span>${inc ? `<i class="r">${inc}</i>` : ''}${pro ? `<i class="g">${pro}</i>` : ''}</span>`;
-  el.title = `${list[0].place.label} · ${inc} incident${inc > 1 ? 's' : ''}, ${pro} projet${pro > 1 ? 's' : ''}`;
+  const c = S.state.communes.find(x => x.code === list[0].commune);
+  el.title = `${list[0].commune === S.sel ? list[0].place.label : c?.nom || list[0].place.label} · ${inc} incident${inc > 1 ? 's' : ''}, ${pro} projet${pro > 1 ? 's' : ''}`;
   el.addEventListener('click', (e) => { e.stopPropagation(); if (list[0].commune !== S.sel) selectCommune(list[0].commune); else renderPanel(inPeriod(S.state.articles, periodOf(S.view, Date.now()))); });
-  return new ml.Marker({ element: el }).setLngLat(list[0].place.ll).addTo(map);
+  return new ml.Marker({ element: el }).setLngLat(ll).addTo(map);
 }
 function card(s) {
   const c = S.state.communes.find(x => x.code === s.code);
