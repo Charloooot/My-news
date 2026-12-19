@@ -1,7 +1,7 @@
 // LOCAL tab: search a French commune → 3D holographic view of its territory,
 // incidents (red) and projects (green) of the last 30 days, 12-month archives.
 // Loaded on demand by index.html (dynamic import) the first time the tab opens.
-import { holoMapStyle, periodOf, inPeriod, communeStats, timelineBuckets, monthsToFetch, extractStreet, pickBanResult, extractLandmarks, pickNominatim, wheelIntent } from './local-core.js';
+import { holoMapStyle, periodOf, inPeriod, communeStats, timelineBuckets, monthsToFetch, extractStreet, pickBanResult, extractLandmarks, pickNominatim, wheelIntent, pinLabel, declutter, communeToFocus } from './local-core.js';
 
 const GEO = 'https://geo.api.gouv.fr';
 const MONTHS_LONG = ['JANVIER', 'FÉVRIER', 'MARS', 'AVRIL', 'MAI', 'JUIN', 'JUILLET', 'AOÛT', 'SEPTEMBRE', 'OCTOBRE', 'NOVEMBRE', 'DÉCEMBRE'];
@@ -89,6 +89,7 @@ function ensureMap(center) {
     map = new ml.Map({ container: $('#lcMap'), style: holoMapStyle(), center, zoom: 11, pitch: 45, maxPitch: 80, antialias: true, attributionControl: false });
     map.addControl(new ml.AttributionControl({ compact: true, customAttribution: '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · communes : geo.api.gouv.fr' }), 'bottom-right');
     map.on('mousedown', stopSpin); map.on('touchstart', stopSpin);
+    map.on('move', scheduleDeclutter);
     map.touchZoomRotate.enable(); map.touchPitch.enable(); map.dragRotate.enable();
     bindTrackpad($('#lcMap'));
     map.on('load', () => {
@@ -96,6 +97,10 @@ function ensureMap(center) {
       map.addLayer({ id: 'lc-fill', type: 'fill', source: 'lc-communes', paint: { 'fill-color': '#00f0ff', 'fill-opacity': 0.015 } }, 'bld-foot');
       map.addLayer({ id: 'lc-glow', type: 'line', source: 'lc-communes', paint: { 'line-color': '#00f0ff', 'line-blur': 6, 'line-width': 7, 'line-opacity': 0.3 } });
       map.addLayer({ id: 'lc-line', type: 'line', source: 'lc-communes', paint: { 'line-color': '#bff9ff', 'line-width': 1.4, 'line-opacity': 0.75, 'line-dasharray': [3, 2] } });
+      // Zoomed out, a click on another commune of the territory focuses it.
+      map.on('click', 'lc-fill', (e) => { if (S) { const code = communeToFocus(e.features, S.state.communes.map(c => c.code), S.sel); if (code) selectCommune(code); } });
+      map.on('mousemove', 'lc-fill', (e) => { map.getCanvas().style.cursor = S && communeToFocus(e.features, S.state.communes.map(c => c.code), S.sel) ? 'pointer' : ''; });
+      map.on('mouseleave', 'lc-fill', () => { map.getCanvas().style.cursor = ''; });
       resolve(map);
     });
   }));
@@ -137,6 +142,15 @@ function styleCommunes(searched, inTerritory) {
 function bounds(communes) {
   const lons = communes.map(c => c.centre[0]), lats = communes.map(c => c.centre[1]);
   return [[Math.min(...lons) - 0.03, Math.min(...lats) - 0.03], [Math.max(...lons) + 0.03, Math.max(...lats) + 0.03]];
+}
+// The focus moves to another commune: outline, cards, panel and camera follow.
+function selectCommune(code) {
+  if (!S) return;
+  S.sel = code;
+  stopSpin();
+  if (map.getSource('lc-communes')) styleCommunes(code, S.state.communes.map(x => x.code));
+  render();
+  camera('commune');
 }
 function camera(v) {
   if (!S || !map) return;
@@ -253,16 +267,32 @@ function render() {
   const shownCards = phone() ? stats.filter(s => s.code === S.searched.code)
     : [stats.find(s => s.code === S.searched.code), ...stats.filter(s => s.code !== S.searched.code && s.inc + s.pro > 0).slice(0, 5)].filter(Boolean);
   for (const s of shownCards) MARKERS.push(card(s));
+  scheduleDeclutter();
   renderPanel(arts);
   renderTimeline();
   const b = $('#lcBanner');
   b.hidden = S.view.mode !== 'month';
   if (!b.hidden) b.innerHTML = `ARCHIVES · ${MONTHS_LONG[+S.view.month.slice(5) - 1]} ${S.view.month.slice(0, 4)} <span>· positions souvent à la commune</span>`;
 }
+const FAILURES = new Set(['LIQUIDATION', 'REDRESSEMENT', 'SAUVEGARDE', 'FERMETURE']);
+// Labels that would overlap on screen: the most important one stays.
+let declutterQueued = false;
+function scheduleDeclutter() {
+  if (declutterQueued) return;
+  declutterQueued = true;
+  requestAnimationFrame(() => {
+    declutterQueued = false;
+    const labs = [...document.querySelectorAll('#localStage .lc-sig .lab')];
+    const boxes = labs.map(l => { const r = l.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, prio: +l.parentElement.dataset.prio || 0 }; });
+    const show = declutter(boxes);
+    labs.forEach((l, i) => { l.style.visibility = show.has(i) ? '' : 'hidden'; });
+  });
+}
 function pin(a) {
   const el = document.createElement('div');
   el.className = `lc-sig ${a.kind}`;
-  el.innerHTML = `<div class="stem"></div><div class="ring"></div><div class="ring ring2"></div><div class="lab">${esc(a.sub || '')}</div>`;
+  el.innerHTML = `<div class="stem"></div><div class="ring"></div><div class="ring ring2"></div><div class="lab">${esc(pinLabel(a))}</div>`;
+  el.dataset.prio = a.kind === 'inc' ? 0 : FAILURES.has(a.sub) ? 1 : 2;
   el.title = a.title;
   el.addEventListener('click', (e) => { e.stopPropagation(); focus(a); });
   return new ml.Marker({ element: el, anchor: 'bottom' }).setLngLat(a.place.ll).addTo(map);
@@ -275,7 +305,7 @@ function halo(list) {
   el.style.width = el.style.height = size + 'px';
   el.innerHTML = `<span>${inc ? `<i class="r">${inc}</i>` : ''}${pro ? `<i class="g">${pro}</i>` : ''}</span>`;
   el.title = `${list[0].place.label} · ${inc} incident${inc > 1 ? 's' : ''}, ${pro} projet${pro > 1 ? 's' : ''}`;
-  el.addEventListener('click', (e) => { e.stopPropagation(); S.sel = list[0].commune; renderPanel(inPeriod(S.state.articles, periodOf(S.view, Date.now()))); });
+  el.addEventListener('click', (e) => { e.stopPropagation(); if (list[0].commune !== S.sel) selectCommune(list[0].commune); else renderPanel(inPeriod(S.state.articles, periodOf(S.view, Date.now()))); });
   return new ml.Marker({ element: el }).setLngLat(list[0].place.ll).addTo(map);
 }
 function card(s) {
@@ -283,7 +313,7 @@ function card(s) {
   const el = document.createElement('div');
   el.className = 'lc-card' + (s.code === S.sel ? ' sel' : '');
   el.innerHTML = `<b>${esc(s.nom.toUpperCase())}</b><br><span class="r">${s.incTrend} ${s.inc} incident${s.inc > 1 ? 's' : ''}</span> · <span class="g">${s.proTrend} ${s.pro} projet${s.pro > 1 ? 's' : ''}</span>`;
-  el.addEventListener('click', (e) => { e.stopPropagation(); S.sel = s.code; render(); });
+  el.addEventListener('click', (e) => { e.stopPropagation(); selectCommune(s.code); });
   return new ml.Marker({ element: el, anchor: 'bottom', offset: [0, -14] }).setLngLat(c.centre).addTo(map);
 }
 // Clicking an article takes the camera to where it happened. When only the

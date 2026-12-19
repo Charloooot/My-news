@@ -142,6 +142,7 @@ const NOISE = words([
   'resultats? des elections', 'annonces? immobilieres?', 'immobilier', 'location (?:appartement|maison|bien)', 'agenda', 'que faire',
   'sortir', 'marche de noel', 'braderie', 'loto', 'vide-greniers?', 'horoscope', 'meteo',
   'remerciements', 'avis de deces', 'obseques', 'necrologie', 'incroyable talent', 'the voice', 'star academy', 'koh-lanta',
+  'theatre', 'mise en scene', 'films?', 'cinema', 'documentaires?', 'romans?', 'series? tele',
 ].join('|'));
 const INC = [
   ['INCENDIE', 'incendies?|feux? de|flammes|brule|pompiers'],
@@ -164,6 +165,7 @@ const PRO = [
   ['PROJET', "projets?|zac|zone d'activites?|amenagement|reamenagement|usines?|equipement|logements"],
 ].map(([sub, re]) => [sub, words(re)]);
 
+export const isNoise = (text) => classify(text).kind === 'noise';
 export function classify(text) {
   const t = norm(text).replace(/feu vert/g, ' ');
   if (NOISE.test(t)) return { kind: 'noise', sub: null };
@@ -392,7 +394,11 @@ const midDay = (a, b) => new Date((Date.parse(a) + Date.parse(b)) / 2).toISOStri
 // shop. Sole traders working from home and yearly accounts are left out.
 const BODACC = 'https://bodacc-datadila.opendatasoft.com/api/explore/v2.1/catalog/datasets/annonces-commerciales/records';
 const BODACC_FIELDS = 'id,dateparution,familleavis,commercant,ville,cp,listepersonnes,listeetablissements,jugement,url_complete';
-const BODACC_PER_COMMUNE = 12;   // a Toulouse month has hundreds: the map shows the notable ones
+// Creations outnumber failures ten to one: four per commune and month, shops
+// first. Failures and purchases are all kept.
+const CREATIONS_PER_COMMUNE = 4;
+const HOLDING = /holding|d[ée]tenir des participations|prises? de participations|gestion de (?:son |leur |ses )?(?:propre )?patrimoine|gestion de portefeuilles?|valeurs mobili[èe]res/i;
+const SHOP = words('boulangerie|patisserie|restaurants?|restauration|cafe|bar|brasserie|epicerie|boucherie|charcuterie|traiteur|fleuriste|coiffure|esthetique|magasins?|commerce de detail|vente au detail|boutique|pharmacie|garage|librairie|primeur|fromagerie|caviste|pressing|opticien|salon|hotel|creche|fitness|salle de sport');
 // The searched commune is asked on its own: 100 answers per call, and around
 // Toulouse the city alone fills them.
 export function bodaccUrls(communes, range, focus = null) {
@@ -436,6 +442,7 @@ export function parseBodacc(json, communes) {
     const name = p.nomCommercial || e.enseigne || p.denomination;
     if (!name) continue;                                  // a person trading under their own name
     if (/^sci\b/i.test(name) || /civile immobili/i.test(p.formeJuridique || '')) continue;   // property holdings
+    if (HOLDING.test(name) || HOLDING.test(e.activite || p.activite || '')) continue;      // holding companies
     const addr = e.adresse || p.adresseSiegeSocial || {};
     const c = byKey.get(placeKey(addr.ville || r.ville)) || byKey.get(placeKey(r.ville));
     if (!c) continue;
@@ -453,18 +460,23 @@ export function parseBodacc(json, communes) {
       sub = 'CRÉATION'; head = 'Nouvelle entreprise'; rank = 2;
     } else continue;
     const act = shortActivity(e.activite || p.activite);
+    const shop = (e.enseigne || p.nomCommercial ? 2 : 0) + (SHOP.test(norm(e.activite || p.activite)) ? 1 : 0);
     const voie = String(addr.nomVoie || '').replace(/\s+(?:-\s*)?(?:appartement|app?t|b[aâ]timent|b[aâ]t|r[eé]sidence|lot|zac|cedex|bp|bo[iî]te)\b.*$/i, '').trim();
     const street = voie ? [addr.numeroVoie, addr.typeVoie, voie].filter(Boolean).join(' ') : null;
-    out.push({ rank, a: {
+    out.push({ rank, shop, a: {
       id: articleId('bodacc ' + r.id, 'bodacc.fr'), title: `${head} : ${name}${act ? ' — ' + act : ''}${sub === 'REPRISE' ? euros(e.origineFonds) : ''}`,
       url: r.url_complete || `https://www.bodacc.fr/pages/annonces-commerciales-detail/?q.id=id:${r.id}`,
-      src: 'bodacc.fr', srcName: 'BODACC', via: 'bodacc', date: r.dateparution, kind: 'pro', sub, commune: c.code,
+      src: 'bodacc.fr', srcName: 'BODACC', via: 'bodacc', date: r.dateparution, kind: 'pro', sub, name, commune: c.code,
       place: { level: 'commune', label: c.nom, ll: c.centre }, street,
     } });
   }
-  out.sort((x, y) => x.rank - y.rank || String(y.a.date).localeCompare(String(x.a.date)));
+  out.sort((x, y) => x.rank - y.rank || y.shop - x.shop || String(y.a.date).localeCompare(String(x.a.date)));
   const per = new Map();
-  return out.filter(({ a }) => { const n = (per.get(a.commune) || 0) + 1; per.set(a.commune, n); return n <= BODACC_PER_COMMUNE; }).map(x => x.a);
+  return out.filter(({ a }) => {
+    if (a.sub !== 'CRÉATION') return true;
+    const n = (per.get(a.commune) || 0) + 1; per.set(a.commune, n);
+    return n <= CREATIONS_PER_COMMUNE;
+  }).map(x => x.a);
 }
 
 async function fetchBodacc(state, range, budget, focus) {
@@ -521,7 +533,7 @@ export async function collectMonth(env, state, month, budget, nowMs = Date.now()
   }
   await placeStreets(added, budget);
   const ended = Date.parse(range.before) <= nowMs;
-  return { status: complete && ended ? 'done' : 'partial', added };
+  return { status: complete && ended ? 'done' : 'partial', added, bodaccOk: bodacc.ok };
 }
 
 // ── Recent news (last days): Google + Bing, reading Bing articles ────────────

@@ -137,3 +137,17 @@ test('a month finished before BODACC existed gets its notices once, without aski
   await call('/local/fill?commune=29083&month=2026-06');
   assert.equal(bodacc, n);
 });
+
+test('notices filed by an older BODACC rule are replaced, and stored titles that are now noise are hidden', async () => {
+  const { call, store } = setup({ commune: { ...COMMUNE, codesPostaux: ['29990'] } });
+  const base = globalThis.fetch;
+  globalThis.fetch = async (u) => String(u).includes('bodacc') ? new Response('{"results":[]}') : base(u);
+  const place = { level: 'commune', label: 'Île-de-Sein', ll: [-4.85, 48.04] };
+  store.set('local:29083:2026-06', JSON.stringify({ status: 'done', bodacc: 1, filledAt: '2026-07-02T00:00:00Z', updated: null, articles: [
+    { id: 'old', title: 'Nouvelle entreprise : WICAP HOLDING', via: 'bodacc', date: '2026-06-10', kind: 'pro', sub: 'CRÉATION', commune: '29083', place },
+    { id: 'play', title: 'La mort de Jean, mise en scène au Théâtre de la Tempête', via: 'gnews', date: '2026-06-11', kind: 'inc', sub: 'DÉCÈS', commune: '29083', place },
+    { id: 'fire', title: 'Île-de-Sein : incendie au port', via: 'gnews', date: '2026-06-12', kind: 'inc', sub: 'INCENDIE', commune: '29083', place },
+  ] }));
+  const [, j] = await call('/local/fill?commune=29083&month=2026-06');
+  assert.deepEqual(j.articles.map(a => a.id), ['fire']);
+});

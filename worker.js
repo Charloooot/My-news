@@ -65,7 +65,7 @@ import { collectPolls } from './polls-collector.js';
 import { collectFiches } from './fiches-collector.js';
 import { collectActivity } from './activity-collector.js';
 import { collectConflicts } from './conflicts-collector.js';
-import { loadTerritory, collectMonth, collectBodaccMonth, refreshRecent, classifyPending, fetchQuartiers, mergeArticles, needsAi } from './local-collector.js';
+import { loadTerritory, collectMonth, collectBodaccMonth, isNoise, refreshRecent, classifyPending, fetchQuartiers, mergeArticles, needsAi } from './local-collector.js';
 import { caltransDistrict, nzCameras, spainCameras, icelandCameras, npsWebcams, bcCameras } from './cams.js';
 
 const CORS = {
@@ -397,7 +397,8 @@ const noStore = (data, status = 200) => {
 const LOCAL_STALE_MS = 3 * 3600e3;     // recent refresh
 const MONTH_STALE_MS = 6 * 3600e3;     // re-collect the running month at most every 6 h
 const RECENT_DAYS = 62;                // /local answers the 30-day view and the 30 days before
-const shown = (articles) => (articles || []).filter(a => a.kind === 'inc' || a.kind === 'pro');
+// Stored titles are checked again: a newer noise list (theatre, films…) hides them.
+const shown = (articles) => (articles || []).filter(a => (a.kind === 'inc' || a.kind === 'pro') && (a.via === 'bodacc' || !isNoise(a.title)));
 const monthOf = (ms) => new Date(ms).toISOString().slice(0, 7);
 const shiftMonth = (m, n) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); };
 const lastTwelve = (now) => Array.from({ length: 12 }, (_, i) => shiftMonth(monthOf(now), -i));
@@ -417,7 +418,7 @@ async function kvPut(env, key, value) {
   if (!env.NEWS) return;
   try { await env.NEWS.put(key, JSON.stringify(value)); } catch (e) { console.warn('kv put', key, e.message); }
 }
-const BODACC_REV = 1;   // months collected under an older revision get the BODACC notices once
+const BODACC_REV = 2;   // months collected under an older rule get their BODACC notices again, once
 const monthKey = (id, m) => `local:${id}:${m}`;
 const emptyMonth = () => ({ status: null, filledAt: null, updated: null, articles: [] });
 
@@ -488,23 +489,24 @@ async function handleLocalFill(reqUrl, env) {
     // A month finished before BODACC was a source gets its notices, once.
     if (mv.status === 'done' && mv.bodacc !== BODACC_REV) {
       const { ok, added } = await collectBodaccMonth(meta, month, budget, insee);
-      if (ok) { mv.articles = mergeArticles(mv.articles, added, now); mv.bodacc = BODACC_REV; dirty = true; }
+      if (ok) { mv.articles = mergeArticles(mv.articles.filter(a => a.via !== 'bodacc'), added, now); mv.bodacc = BODACC_REV; dirty = true; }
     }
     // Titles left « à classer » (AI quota, retired model) get another chance.
     if (await reclassify(env, mv.articles, budget)) dirty = true;
     if (dirty) await kvPut(env, key, mv);
     return noStore({ month, status: mv.status || 'partial', articles: shown(mv.articles) });
   }
-  const { status, added } = await collectMonth(env, meta, month, budget, now, insee);
+  const { status, added, bodaccOk } = await collectMonth(env, meta, month, budget, now, insee);
   await classifyPending(env, added, budget);
-  const before = mv.articles.length, prevStatus = mv.status;
-  mv.articles = mergeArticles(mv.articles, added, now);
+  const before = mv.articles.length, prevStatus = mv.status, prevBodacc = mv.bodacc;
+  // A BODACC answer is the whole month: it replaces the notices stored before.
+  mv.articles = mergeArticles(bodaccOk ? mv.articles.filter(a => a.via !== 'bodacc') : mv.articles, added, now);
   mv.status = status === 'done' ? 'done' : 'partial';
-  if (mv.status === 'done') mv.bodacc = BODACC_REV;
+  if (bodaccOk) mv.bodacc = BODACC_REV;
   mv.filledAt = new Date(now).toISOString();
   // The running month always records filledAt (so it is not re-collected for
   // 6 h); an ended month is only written when it changed.
-  if (mv.articles.length !== before || mv.status !== prevStatus || !monthEnded(month, now)) await kvPut(env, key, mv);
+  if (mv.articles.length !== before || mv.status !== prevStatus || mv.bodacc !== prevBodacc || !monthEnded(month, now)) await kvPut(env, key, mv);
   return noStore({ month, status: mv.status, articles: shown(mv.articles) });
 }
 

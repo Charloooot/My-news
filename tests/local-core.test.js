@@ -109,3 +109,28 @@ test('trackpad gestures: pinch zooms, two-finger swipe orbits, a mouse wheel zoo
   assert.equal(wheelIntent(ev({ deltaY: 100 }), false), 'zoom');                               // a mouse wheel notch
   assert.equal(wheelIntent(ev({ deltaY: 3, deltaMode: 1 }), false), 'zoom');                   // Firefox mouse wheel (lines)
 });
+
+import { declutter, pinLabel } from '../local-core.js';
+test('overlapping map labels: the most important one stays', () => {
+  const box = (x, y, prio) => ({ x, y, w: 80, h: 14, prio });
+  // 0 and 1 overlap; 1 is an incident (prio 0) → 0 hides. 2 is apart.
+  assert.deepEqual([...declutter([box(0, 0, 2), box(40, 5, 0), box(300, 0, 2)])].sort(), [1, 2]);
+  assert.deepEqual([...declutter([box(0, 0, 1), box(0, 20, 1)])].sort(), [0, 1]);
+});
+test('pins name the new business, other events keep their category', () => {
+  assert.equal(pinLabel({ kind: 'pro', sub: 'CRÉATION', name: 'TCMA' }), 'TCMA');
+  assert.equal(pinLabel({ kind: 'pro', sub: 'CRÉATION', name: 'Montagne Escalade Occitanie Grand Sud' }).length <= 22, true);
+  assert.equal(pinLabel({ kind: 'pro', sub: 'LIQUIDATION', name: 'NAND' }), 'LIQUIDATION');
+  assert.equal(pinLabel({ kind: 'inc', sub: 'INCENDIE' }), 'INCENDIE');
+  assert.equal(pinLabel({ kind: 'pro', sub: 'CRÉATION' }), 'CRÉATION');
+});
+
+import { communeToFocus } from '../local-core.js';
+test('clicking another commune of the territory moves the focus there', () => {
+  const f = (code) => ({ properties: { code } });
+  const territory = ['31044', '31555', '31445'];
+  assert.equal(communeToFocus([f('31555')], territory, '31044'), '31555');
+  assert.equal(communeToFocus([f('31044')], territory, '31044'), null);    // already focused: the camera stays
+  assert.equal(communeToFocus([f('69123')], territory, '31044'), null);    // outside the territory
+  assert.equal(communeToFocus([], territory, '31044'), null);
+});

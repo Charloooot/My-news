@@ -365,16 +365,40 @@ test('BODACC notices of a commune outside the territory are dropped', () => {
   assert.ok(out.length >= 2 && out.every(a => a.commune === '31044'));
 });
 
-test('BODACC keeps at most a dozen notices per commune, failures first', () => {
-  const rec = (i, famille, nature) => ({ id: 'X' + i, dateparution: '2026-06-1' + (i % 10), familleavis: famille, ville: 'Balma', cp: '31130',
-    url_complete: 'https://www.bodacc.fr/x' + i,
-    listepersonnes: JSON.stringify({ personne: { typePersonne: 'pm', denomination: 'SOC ' + i, adresseSiegeSocial: { codePostal: '31130', ville: 'Balma' } } }),
-    listeetablissements: famille === 'creation' ? JSON.stringify({ etablissement: { origineFonds: 'Création', activite: 'Boulangerie', adresse: { ville: 'Balma' } } }) : null,
-    jugement: nature ? JSON.stringify({ famille: "Jugement d'ouverture", nature }) : null });
-  const results = [...Array.from({ length: 20 }, (_, i) => rec(i, 'creation')), rec(99, 'collective', "Jugement d'ouverture de liquidation judiciaire")];
+const bodRec = (i, famille, { nature, name = 'SOC ' + i, activite = 'Conseil', enseigne, date = '2026-06-1' + (i % 10) } = {}) => ({ id: 'X' + i, dateparution: date, familleavis: famille, ville: 'Balma', cp: '31130',
+  url_complete: 'https://www.bodacc.fr/x' + i,
+  listepersonnes: JSON.stringify({ personne: { typePersonne: 'pm', denomination: name, adresseSiegeSocial: { codePostal: '31130', ville: 'Balma' } } }),
+  listeetablissements: famille === 'creation' ? JSON.stringify({ etablissement: { origineFonds: 'Création', activite, enseigne, adresse: { ville: 'Balma' } } }) : null,
+  jugement: nature ? JSON.stringify({ famille: "Jugement d'ouverture", nature }) : null });
+
+test('BODACC keeps four creations per commune, every failure, shops first', () => {
+  const results = [
+    ...Array.from({ length: 10 }, (_, i) => bodRec(i, 'creation', { activite: 'Conseil en informatique' })),
+    bodRec(20, 'creation', { activite: 'Boulangerie, pâtisserie', date: '2026-06-01' }),
+    bodRec(21, 'creation', { activite: 'Conseil', enseigne: 'Le Comptoir', date: '2026-06-02' }),
+    ...Array.from({ length: 6 }, (_, i) => bodRec(90 + i, 'collective', { nature: "Jugement d'ouverture de liquidation judiciaire" })),
+  ];
   const out = parseBodacc({ results }, BALMA_AREA);
-  assert.equal(out.length, 12);
-  assert.ok(out.some(a => a.sub === 'LIQUIDATION'));
+  assert.equal(out.filter(a => a.sub === 'LIQUIDATION').length, 6);
+  const created = out.filter(a => a.sub === 'CRÉATION');
+  assert.equal(created.length, 4);
+  assert.ok(created.some(a => a.name === 'SOC 20') && created.some(a => a.name === 'Le Comptoir'), created.map(a => a.name).join());
+});
+
+test('holding companies are not local news', () => {
+  const out = parseBodacc({ results: [
+    bodRec(1, 'creation', { name: 'WICAP BE ENERGY', activite: 'la Société a pour objet exclusif de détenir des participations dans toutes sociétés' }),
+    bodRec(2, 'creation', { name: 'FAMILY HOLDING', activite: 'Conseil' }),
+    bodRec(3, 'creation', { name: 'XYZ', activite: 'la gestion de son patrimoine mobilier' }),
+    bodRec(4, 'creation', { name: 'TCMA', activite: 'livraison coursier en véhicule non motorisé' }),
+  ] }, BALMA_AREA);
+  assert.deepEqual(out.map(a => a.name), ['TCMA']);
+});
+
+test('a play or a film about a death is not an incident', () => {
+  assert.equal(classify('La mort de Jean-Marie de Balma, texte de Vincent Guédon, mise en scène de Pascal Kirsch au Théâtre de la Tempête').kind, 'noise');
+  assert.equal(classify('Un film tourné à Balma sur la mort de son grand-père').kind, 'noise');
+  assert.equal(classify('Balma : un mort dans un accident de la route').kind, 'inc');
 });
 
 test('BODACC queries ask the territory postal codes for the month, two families per call at most', () => {
@@ -452,4 +476,5 @@ test('property holding companies (SCI) are not local news', () => {
     listeetablissements: JSON.stringify({ etablissement: { origineFonds: 'Création', activite: 'la propriété et la gestion de biens', adresse: { ville: 'Balma' } } }) });
   const out = parseBodacc({ results: [r('A', 'SCI DU GRAND BAZAR', 'Société civile'), r('B', 'CLOS OLVÉBA', 'Société civile immobilière'), r('C', 'ATELIER 03', 'SAS')] }, BALMA_AREA);
   assert.deepEqual(out.map(a => a.title.split(' — ')[0]), ['Nouvelle entreprise : ATELIER 03']);
+  assert.equal(out[0].name, 'ATELIER 03');
 });

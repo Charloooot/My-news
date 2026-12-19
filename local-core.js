@@ -199,3 +199,31 @@ export function wheelIntent(e, latched) {
   if (e.deltaX !== 0) return 'orbit';
   return Math.abs(e.deltaY) < 50 ? 'orbit' : 'zoom';
 }
+
+// ── Map labels ──────────────────────────────────────────────────────────────
+// A new business is named on its pin (the category is in the colour); other
+// events keep their category.
+const LABEL_MAX = 22;
+export function pinLabel(a) {
+  const text = a.sub === 'CRÉATION' && a.name ? a.name : (a.sub || '');
+  return text.length > LABEL_MAX ? text.slice(0, LABEL_MAX - 1).trimEnd() + '…' : text;
+}
+// boxes = [{ x, y, w, h, prio }] (screen px, lower prio = more important)
+// → Set of the indices to show: greedy, most important first, no overlap.
+export function declutter(boxes, pad = 2) {
+  const order = boxes.map((b, i) => i).sort((i, j) => boxes[i].prio - boxes[j].prio || i - j);
+  const kept = [], show = new Set();
+  for (const i of order) {
+    const b = boxes[i];
+    if (kept.some(k => b.x < k.x + k.w + pad && k.x < b.x + b.w + pad && b.y < k.y + k.h + pad && k.y < b.y + b.h + pad)) continue;
+    kept.push(b); show.add(i);
+  }
+  return show;
+}
+
+// A click on the map's commune outlines → the commune to focus, or null when
+// it is the one already focused or not part of the territory.
+export function communeToFocus(features, territory, current) {
+  const code = features?.[0]?.properties?.code;
+  return code && code !== current && territory.includes(code) ? code : null;
+}
